@@ -1,6 +1,7 @@
 import {
   BESTIARY_ENTRIES,
   ENEMIES,
+  HUD_ICONS,
   MAX_WEAPONS,
   META_UPGRADES,
   META_UPGRADE_IDS,
@@ -516,7 +517,7 @@ export class TitleScreen {
       curtain.innerHTML = `
         <div class="mm-curtain-stamp">
           <span class="mm-curtain-led">● CLOCKING IN</span>
-          <span class="mm-curtain-time">11:59:56 PM · STORE #13</span>
+          <span class="mm-curtain-time">11:58:42 PM · PUREGOLD #13</span>
         </div>
       `;
       this.el.appendChild(curtain);
@@ -638,10 +639,11 @@ export class TitleScreen {
         : Boolean(state.bestiary?.enemies?.[entry.id]?.seen)
     ).length;
 
+    const stampIconHtml = `<img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" />`;
     const recordText =
       lifetime.runsCompleted > 0
-        ? `BEST ${formatTime(lifetime.bestTimeSec)} · ${lifetime.runsCompleted} SHIFTS · ★ ${stamps}`
-        : `STORE #13 · NIGHT SHIFT 12:00 AM → 06:00 AM · ★ ${stamps}`;
+        ? `BEST ${formatTime(lifetime.bestTimeSec)} · ${lifetime.runsCompleted} SHIFTS · ${stampIconHtml} ${stamps}`
+        : `PUREGOLD BRANCH #13 · NIGHT SHIFT 12:00 AM → 06:00 AM · ${stampIconHtml} ${stamps}`;
 
     const audioDrawer = this._mixerOpen
       ? `
@@ -739,7 +741,7 @@ export class TitleScreen {
         <div class="mm-ink-cluster">
           <div class="mm-ink-spine" aria-label="Midnight Markdown">
             <div class="mm-spine-inner">
-              <span class="mm-spine-sub">STORE #13 · 12:00 AM</span>
+              <span class="mm-spine-sub">PUREGOLD #13 · 12:00 AM</span>
               <h1 class="mm-spine-title">MIDNIGHT MARKDOWN</h1>
             </div>
           </div>
@@ -776,7 +778,7 @@ export class TitleScreen {
               data-testid="menu-upgrades-btn"
             >
               <span class="mm-strip-label">PERMANENT PERKS</span>
-              <span class="mm-strip-meta">★ ${stamps}</span>
+              <span class="mm-strip-meta">${stampIconHtml} ${stamps}</span>
             </button>
 
             <button
@@ -1150,10 +1152,10 @@ export class TitleScreen {
             ← MAIN MENU [ESC]
           </button>
           <div class="mm-manual-title-wrap">
-            <span class="mm-manual-kicker">STORE #13 // ARCHIVES &amp; THREAT LOG</span>
+            <span class="mm-manual-kicker">PUREGOLD #13 // ARCHIVES &amp; THREAT LOG</span>
             <h1 class="mm-manual-title">SHIFT LOG &amp; BESTIARY</h1>
           </div>
-          <span class="mm-stamp-counter">★ ${state.stamps ?? 0} STAMPS</span>
+          <span class="mm-stamp-counter"><img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" /> ${state.stamps ?? 0} STAMPS</span>
         </header>
 
         <nav class="mm-handbook-tabs" role="tablist" aria-label="Handbook Sections">
@@ -1280,7 +1282,7 @@ export class TitleScreen {
           </div>
 
           <div class="upgrades-wallet-group">
-            <span class="upgrades-wallet-led" data-testid="upgrades-stamps-wallet">★ ${stamps} STAMPS</span>
+            <span class="upgrades-wallet-led" data-testid="upgrades-stamps-wallet"><img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" /> ${stamps} STAMPS</span>
             <button
               type="button"
               class="tk-btn tk-btn--paper upgrades-refund-btn"
@@ -1420,7 +1422,7 @@ export class TitleScreen {
         <div class="audio-gate-card audio-gate-card--night">
           <div class="audio-gate-top">
             <span class="register-tag">PA SYSTEM READY</span>
-            <span class="ink-badge ink-badge--red">STORE #13 RADIO</span>
+            <span class="ink-badge ink-badge--red">PUREGOLD #13 RADIO</span>
           </div>
           <div class="audio-gate-icon-row">
             <span class="audio-gate-note" aria-hidden="true">♫</span>

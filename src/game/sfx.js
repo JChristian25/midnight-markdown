@@ -360,6 +360,51 @@ export class SfxManager {
   }
 
   /**
+   * Two-tone G5->E5 sliding automatic entrance door chime ("bing-bong") on arriving at Puregold.
+   */
+  playDoorChime() {
+    const synth = this._prepareSynth();
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const notes = [
+        [0, 783.99, 0.22, 0.2],
+        [0.14, 659.25, 0.34, 0.22],
+      ];
+      for (const [offset, freq, dur, peak] of notes) {
+        const t = now + offset;
+        const osc = ctx.createOscillator();
+        const over = ctx.createOscillator();
+        const overGain = ctx.createGain();
+        const gain = ctx.createGain();
+
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t);
+        over.type = 'triangle';
+        over.frequency.setValueAtTime(freq * 2, t);
+        overGain.gain.setValueAtTime(0.14, t);
+        overGain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(peak, t + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+        osc.connect(gain);
+        over.connect(overGain);
+        overGain.connect(gain);
+        gain.connect(dest);
+        osc.start(t);
+        over.start(t);
+        osc.stop(t + dur + 0.02);
+        over.stop(t + 0.11);
+      }
+    } catch {
+      // Ignore Web Audio errors under headless environments
+    }
+  }
+
+  /**
    * Mechanical time-card punch + low metallic security shutter thrum when clocking in.
    */
   playClockIn() {

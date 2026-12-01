@@ -199,13 +199,32 @@ export const SHOP_PRICES = {
 export const MAX_WEAPONS = 4;
 
 export const INTRO_CONFIG = {
+  arrivalDurationMs: 4200,
   shoppingDurationMs: 2500,
   flickerDurationMs: 1600,
   darkPauseDurationMs: 1400,
   flashlightSweepMs: 1500,
   flashlightClickMs: 800,
-  totalDurationMs: 7800,
+  totalDurationMs: 12000,
   darknessCombatAlpha: 0.93,
+};
+
+export const SKILL_SPRITES = {
+  express_lane: '/assets/sprites/skill_express_lane.png',
+  thick_apron: '/assets/sprites/skill_thick_apron.png',
+  overtime_espresso: '/assets/sprites/skill_overtime_espresso.png',
+  barcode_overclock: '/assets/sprites/skill_barcode_overclock.png',
+  clearance_shockwave: '/assets/sprites/skill_clearance_shockwave.png',
+  heavy_bumper: '/assets/sprites/skill_heavy_bumper.png',
+  heal: '/assets/sprites/skill_breakroom_coffee.png',
+};
+
+export const HUD_ICONS = {
+  flashDash: '/assets/sprites/hud_flash_dash.png',
+  stamps: '/assets/sprites/hud_stamps_suki.png',
+  credits: '/assets/sprites/hud_credits_coin.png',
+  combo: '/assets/sprites/hud_combo_flame.png',
+  exteriorCutscene: '/assets/sprites/cutscene_puregold_exterior.png',
 };
 
 export const WEAPON_SPRITES = {

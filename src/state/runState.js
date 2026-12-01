@@ -13,6 +13,7 @@ import {
   RARITY_CONFIG,
   SKILLS,
   SKILL_IDS,
+  SKILL_SPRITES,
   STARTING_CREDITS,
   STORE_FLOORS,
   STORE_FLOOR_ORDER,
@@ -1037,7 +1038,7 @@ export class RunState {
         synergyHint: matched
           ? `Relic pair: ${WEAPONS[matched.weaponId].tiers[2].name} → ${matched.name}`
           : null,
-        icon: null,
+        icon: SKILL_SPRITES[skillId] || null,
         isJackpot: JACKPOT_SKILL_IDS.has(skillId),
       };
 
@@ -1064,7 +1065,7 @@ export class RunState {
             description: FALLBACK_HEAL_ITEMS[0].description,
             deltaText: `+${FALLBACK_HEAL_ITEMS[0].healAmount} HP`,
             preserveNote: 'Breakroom Refill',
-            icon: null,
+            icon: SKILL_SPRITES.heal,
             isJackpot: false,
           }
         : null;
@@ -1190,7 +1191,7 @@ export class RunState {
           description: fallback.description,
           deltaText: `+${fallback.healAmount} HP`,
           preserveNote: 'Breakroom Refill',
-          icon: null,
+          icon: SKILL_SPRITES.heal,
           isJackpot: false,
         });
       }

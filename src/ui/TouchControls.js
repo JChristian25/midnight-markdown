@@ -1,4 +1,4 @@
-import { DASH_FLARE_CONFIG, DRAFT_CONFIG } from '../config/catalog.js';
+import { DASH_FLARE_CONFIG, DRAFT_CONFIG, HUD_ICONS } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
 
 const STICK_MAX_RADIUS = 46;
@@ -194,7 +194,7 @@ export class TouchControls {
           aria-label="Emergency Flash Dash"
         >
           <span class="touch-dash-sweep" aria-hidden="true"></span>
-          <span class="touch-dash-icon" aria-hidden="true">⚡</span>
+          <img class="touch-dash-icon-img" src="${HUD_ICONS.flashDash}" alt="" aria-hidden="true" />
           <span class="touch-dash-text" data-touch-dash-label>FLASH</span>
         </button>
       </div>

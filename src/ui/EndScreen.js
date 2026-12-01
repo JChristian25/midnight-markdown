@@ -1,4 +1,5 @@
 import {
+  HUD_ICONS,
   RARITY_CONFIG,
   SKILLS,
   SKILL_IDS,
@@ -168,7 +169,7 @@ export class EndScreen {
         <header class="end-receipt-header">
           <div class="end-store-mark">
             <img class="end-store-icon" src="/assets/sprites/icon_cart.png" alt="" aria-hidden="true" />
-            <span>MIDNIGHT MARKDOWN · TERMINAL #13</span>
+            <span>PUREGOLD BRANCH #13 · MIDNIGHT MARKDOWN</span>
           </div>
           <span class="end-status-line">ENDLESS SHIFT TERMINATED · CLOCKED OUT</span>
           <h1
@@ -223,11 +224,11 @@ export class EndScreen {
         <section class="end-stamps-box" data-testid="end-stamps-reward">
           <div class="end-stamps-top">
             <span class="end-stamps-kicker">SHIFT REWARD EARNED</span>
-            <strong class="end-stamps-earned">+${reward.total} ★ STAMPS</strong>
+            <strong class="end-stamps-earned"><img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" /> +${reward.total} STAMPS</strong>
           </div>
           <div class="end-stamps-breakdown">
             <span>${breakdownText}</span>
-            <span class="end-stamps-wallet">Banked: ★ ${walletStamps}</span>
+            <span class="end-stamps-wallet">Banked: <img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" /> ${walletStamps}</span>
           </div>
         </section>
 

@@ -1,9 +1,11 @@
 import {
   DASH_FLARE_CONFIG,
   DRAFT_CONFIG,
+  HUD_ICONS,
   RARITY_CONFIG,
   SKILLS,
   SKILL_IDS,
+  SKILL_SPRITES,
   STORE_FLOORS,
   WEAPON_SPRITES,
   formatTime,
@@ -145,10 +147,13 @@ export class HudOverlay {
       }),
       this.bus.on(EVENTS.INTRO_STARTED, () => {
         this._updateIntroCinema({
-          phase: 'closing',
-          clockText: '11:59:56 PM',
+          phase: 'arrival',
+          camLabel: 'CAM-01 // PUREGOLD ENTRANCE',
+          exteriorVisible: true,
+          doorOpen: false,
+          clockText: '11:58:42 PM',
           speaker: 'CLERK',
-          line: 'Almost clock-out time... let me grab those half-off noodles first.',
+          line: 'Puregold Branch #13... still open just before midnight.',
           alert: false,
         });
       }),
@@ -290,6 +295,7 @@ export class HudOverlay {
         <div class="hud-group hud-group--right">
           <div class="hud-right-top">
             <div class="hud-led-box">
+              <img class="hud-led-icon" src="${HUD_ICONS.credits}" alt="" aria-hidden="true" />
               <span class="hud-led-kicker">CR</span>
               <span class="hud-led-val" data-testid="hud-credits">0 cr</span>
             </div>
@@ -366,7 +372,7 @@ export class HudOverlay {
         hidden
       >
         <span class="hud-dash-fill" data-hud-dash-fill></span>
-        <span class="hud-dash-icon" aria-hidden="true">⚡</span>
+        <img class="hud-dash-icon-img" src="${HUD_ICONS.flashDash}" alt="" aria-hidden="true" />
         <span class="hud-dash-label" data-hud-dash-label>FLASH DASH [SPACE]</span>
       </button>
 
@@ -407,13 +413,26 @@ export class HudOverlay {
       </section>
 
       <div class="hud-cinema" data-hud-cinema hidden aria-live="polite">
+        <div class="hud-cinema-exterior" data-hud-cinema-exterior data-testid="hud-cinema-exterior" hidden>
+          <div class="hud-ext-backdrop" aria-hidden="true"></div>
+          <div class="hud-ext-door-glow" aria-hidden="true"></div>
+          <div class="hud-ext-rain" aria-hidden="true"></div>
+          <div class="hud-ext-walker" aria-hidden="true">
+            <img class="hud-ext-walker-sprite" src="/assets/sprites/clerk_cart.png" alt="" />
+          </div>
+          <div class="hud-ext-location-tag" aria-hidden="true">
+            <span class="hud-ext-brand">PUREGOLD</span>
+            <span class="hud-ext-branch">BRANCH #13 · 11:58 PM</span>
+          </div>
+          <div class="hud-ext-vignette" aria-hidden="true"></div>
+        </div>
         <div class="hud-cinema-scan" aria-hidden="true"></div>
         <div class="hud-cinema-bar hud-cinema-bar--top">
           <div class="hud-cinema-cctv">
             <span class="hud-cinema-rec"><i aria-hidden="true"></i>REC</span>
-            <span class="hud-cinema-cam">CAM-04 // AISLE 13</span>
+            <span class="hud-cinema-cam" data-hud-cinema-cam>CAM-01 // PUREGOLD ENTRANCE</span>
           </div>
-          <span class="hud-cinema-clock" data-hud-cinema-clock>11:59:56 PM</span>
+          <span class="hud-cinema-clock" data-hud-cinema-clock>11:58:42 PM</span>
         </div>
         <div class="hud-cinema-bar hud-cinema-bar--bottom">
           <div class="hud-cinema-dialogue" data-hud-cinema-dialogue>
@@ -483,6 +502,8 @@ export class HudOverlay {
     this._radarCanvas = this.el.querySelector('[data-hud-radar-canvas]');
     this._radarCtx = this._radarCanvas ? this._radarCanvas.getContext('2d') : null;
     this._cinemaEl = this.el.querySelector('[data-hud-cinema]');
+    this._cinemaExteriorEl = this.el.querySelector('[data-hud-cinema-exterior]');
+    this._cinemaCamEl = this.el.querySelector('[data-hud-cinema-cam]');
     this._cinemaClockEl = this.el.querySelector('[data-hud-cinema-clock]');
     this._cinemaDialogueEl = this.el.querySelector('[data-hud-cinema-dialogue]');
     this._cinemaSpeakerEl = this.el.querySelector('[data-hud-cinema-speaker]');
@@ -495,6 +516,9 @@ export class HudOverlay {
    */
   _updateIntroCinema(payload = {}) {
     if (!this._cinemaEl) return;
+    if (payload.camLabel && this._cinemaCamEl) {
+      this._cinemaCamEl.textContent = payload.camLabel;
+    }
     if (payload.clockText && this._cinemaClockEl) {
       this._cinemaClockEl.textContent = payload.clockText;
     }
@@ -509,6 +533,14 @@ export class HudOverlay {
         void this._cinemaDialogueEl?.offsetWidth;
         this._cinemaDialogueEl?.classList.add('is-pop');
       }
+    }
+    const isArrival = payload.phase === 'arrival' || Boolean(payload.exteriorVisible);
+    const showExt =
+      typeof payload.exteriorVisible === 'boolean' ? payload.exteriorVisible : isArrival;
+    if (this._cinemaExteriorEl) {
+      this._cinemaExteriorEl.hidden = !showExt;
+      this._cinemaExteriorEl.classList.toggle('is-active', showExt);
+      this._cinemaExteriorEl.classList.toggle('is-door-open', Boolean(payload.doorOpen));
     }
     const isAlert = Boolean(payload.alert);
     this._cinemaEl.classList.toggle('is-alert', isAlert);
@@ -633,8 +665,12 @@ export class HudOverlay {
       if (stacks <= 0) continue;
       const def = SKILLS[skillId];
       const code = SKILL_SHORT_CODES[skillId] || def.badge;
+      const iconSrc = SKILL_SPRITES[skillId] || '';
+      const iconHtml = iconSrc
+        ? `<img class="hud-buff-icon" src="${iconSrc}" alt="" aria-hidden="true" />`
+        : '';
       chips.push(
-        `<span class="hud-buff-chip" data-testid="hud-skill-${skillId}" title="${def.name}: ${def.description}">${code} ×${stacks}</span>`
+        `<span class="hud-buff-chip" data-testid="hud-skill-${skillId}" title="${def.name}: ${def.description}">${iconHtml}<span>${code} ×${stacks}</span></span>`
       );
     }
     this._buffsEl.innerHTML = chips.join('');

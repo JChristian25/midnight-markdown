@@ -158,23 +158,100 @@ export class CutsceneDirector {
     s.introElapsedMs += deltaMs;
     const t = s.introElapsedMs;
 
+    const arrivalEnd = INTRO_CONFIG.arrivalDurationMs || 4200;
+    const totalMs = INTRO_CONFIG.totalDurationMs;
+
+    if (t < arrivalEnd) {
+      s.darknessAlpha = 0;
+      s.flashlightOn = false;
+      s.player.setPosition(INTRO_WALK_START.x, INTRO_WALK_START.y);
+      s.player.body?.reset?.(INTRO_WALK_START.x, INTRO_WALK_START.y);
+      s.facingAngle = 0;
+      s.aimAngle = 0;
+      s.player.setRotation(0);
+
+      s._introFootstepAccumMs += deltaMs;
+      if (s._introFootstepAccumMs >= 340) {
+        s._introFootstepAccumMs %= 340;
+        s.sfx.playFootstep(INTRO_WALK_START.x, INTRO_WALK_START.x);
+      }
+
+      if (t < 1500) {
+        this.emitIntroBeat('arrival_1', {
+          phase: 'arrival',
+          camLabel: 'CAM-01 // PUREGOLD ENTRANCE',
+          exteriorVisible: true,
+          doorOpen: false,
+          clockText: '11:58:42 PM',
+          speaker: 'CLERK',
+          line: 'Puregold Branch #13... still open just before midnight.',
+          alert: false,
+        });
+      } else if (t < 2900) {
+        this.emitIntroBeat('arrival_2', {
+          phase: 'arrival',
+          camLabel: 'CAM-01 // PUREGOLD ENTRANCE',
+          exteriorVisible: true,
+          doorOpen: false,
+          clockText: '11:59:18 PM',
+          speaker: 'CLERK',
+          line: 'Gotta grab those half-off pancit canton & ramen before they lock up.',
+          alert: false,
+        });
+      } else {
+        if (!s._introDoorChimed) {
+          s._introDoorChimed = true;
+          s.sfx.playDoorChime?.();
+        }
+        this.emitIntroBeat('arrival_3', {
+          phase: 'arrival',
+          camLabel: 'CAM-01 // PUREGOLD ENTRANCE',
+          exteriorVisible: true,
+          doorOpen: true,
+          clockText: '11:59:48 PM',
+          speaker: 'PA INTERCOM',
+          line: 'TULOY PO KAYO! Puregold Branch #13 — Final 12 seconds before closing!',
+          alert: false,
+        });
+      }
+      this.setIntroSpeech('');
+      s._updateChunkStreaming(false);
+      return;
+    }
+
+    if (!s._introClosingAnnounced) {
+      s._introClosingAnnounced = true;
+      s._introClockStep = -1;
+      s.cameras?.main?.fadeIn?.(380, 6, 8, 14);
+      s.cameras?.main?.zoomTo?.(1.42, 2350, 'Sine.easeInOut', true);
+      s.bus?.emit(EVENTS.ALERT_TOAST, {
+        id: 'intro_store_closing',
+        title: 'PA ANNOUNCEMENT',
+        message: 'Puregold Branch #13 closing at midnight — please proceed to Checkout',
+        tone: 'info',
+      });
+    }
+
+    const indoorT = t - arrivalEnd;
     const shoppingEnd = INTRO_CONFIG.shoppingDurationMs;
     const flickerEnd = shoppingEnd + INTRO_CONFIG.flickerDurationMs;
     const darkEnd = flickerEnd + INTRO_CONFIG.darkPauseDurationMs;
     const sweepEnd = darkEnd + (INTRO_CONFIG.flashlightSweepMs || 1500);
-    const totalMs = INTRO_CONFIG.totalDurationMs;
+    const indoorTotalMs = totalMs - arrivalEnd;
 
-    if (t < shoppingEnd) {
+    if (indoorT < shoppingEnd) {
       s.darknessAlpha = 0;
       s.flashlightOn = false;
 
-      const secStep = Math.min(3, Math.floor(t / 625));
+      const secStep = Math.min(3, Math.floor(indoorT / 625));
       if (secStep !== s._introClockStep) {
         s._introClockStep = secStep;
         const clockText = `11:59:${56 + secStep} PM`;
-        if (t >= 1450) {
+        if (indoorT >= 1450) {
           this.emitIntroBeat(`closing_2_${secStep}`, {
             phase: 'closing',
+            camLabel: 'CAM-04 // PUREGOLD AISLE 13',
+            exteriorVisible: false,
             clockText,
             speaker: 'CLERK',
             line: 'Fifty percent off ramen? Best night shift perk.',
@@ -183,6 +260,8 @@ export class CutsceneDirector {
         } else {
           this.emitIntroBeat(`closing_1_${secStep}`, {
             phase: 'closing',
+            camLabel: 'CAM-04 // PUREGOLD AISLE 13',
+            exteriorVisible: false,
             clockText,
             speaker: 'CLERK',
             line: 'Almost clock-out time... let me grab those half-off noodles first.',
@@ -192,8 +271,8 @@ export class CutsceneDirector {
       }
 
       const walkMs = 1850;
-      if (t < walkMs) {
-        const rawP = Math.min(1, t / walkMs);
+      if (indoorT < walkMs) {
+        const rawP = Math.min(1, indoorT / walkMs);
         const p = 1 - Math.pow(1 - rawP, 2.2);
         const nx = INTRO_WALK_START.x + (SPAWN_PLAZA_CENTER.x - INTRO_WALK_START.x) * p;
         const ny = INTRO_WALK_START.y + Math.sin(rawP * Math.PI * 4) * 3.5;
@@ -209,12 +288,12 @@ export class CutsceneDirector {
       } else {
         s.player.setPosition(SPAWN_PLAZA_CENTER.x, SPAWN_PLAZA_CENTER.y);
         s.player.body?.reset?.(SPAWN_PLAZA_CENTER.x, SPAWN_PLAZA_CENTER.y);
-        const turnP = Math.min(1, (t - walkMs) / 420);
+        const turnP = Math.min(1, (indoorT - walkMs) / 420);
         s.facingAngle = -Math.PI * 0.5 * turnP;
         s.aimAngle = s.facingAngle;
       }
       this.setIntroSpeech('');
-    } else if (t < flickerEnd) {
+    } else if (indoorT < flickerEnd) {
       s.player.setPosition(SPAWN_PLAZA_CENTER.x, SPAWN_PLAZA_CENTER.y);
       s.player.body?.reset?.(SPAWN_PLAZA_CENTER.x, SPAWN_PLAZA_CENTER.y);
 
@@ -225,6 +304,8 @@ export class CutsceneDirector {
         s.cameras?.main?.shake?.(340, 0.0072);
         this.emitIntroBeat('outage', {
           phase: 'outage',
+          camLabel: 'CAM-04 // PUREGOLD AISLE 13',
+          exteriorVisible: false,
           clockText: '12:00:00 AM',
           speaker: 'CLERK',
           line: "Wait—why'd the lights die?! Did the security shutters just lock?!",
@@ -238,7 +319,7 @@ export class CutsceneDirector {
         });
       }
 
-      const ft = t - shoppingEnd;
+      const ft = indoorT - shoppingEnd;
       if (ft < 150) s.darknessAlpha = 0.72;
       else if (ft < 260) s.darknessAlpha = 0.12;
       else if (ft < 470) s.darknessAlpha = 0.88;
@@ -262,8 +343,8 @@ export class CutsceneDirector {
       s.facingAngle = -Math.PI * 0.5 + Math.sin(ft * 0.014) * 0.75;
       s.aimAngle = s.facingAngle;
       this.setIntroSpeech('?', false);
-    } else if (t < darkEnd) {
-      const dtDark = t - flickerEnd;
+    } else if (indoorT < darkEnd) {
+      const dtDark = indoorT - flickerEnd;
       s.darknessAlpha = 0.96;
       s.flashlightOn = false;
 
@@ -296,6 +377,8 @@ export class CutsceneDirector {
         this.setIntroSpeech('...', false);
         this.emitIntroBeat('dark_1', {
           phase: 'dark',
+          camLabel: 'CAM-04 // PUREGOLD AISLE 13',
+          exteriorVisible: false,
           clockText: '12:00:01 AM',
           speaker: 'CLERK',
           line: "Hello? Manager? ...Something's rattling in Aisle 4.",
@@ -305,14 +388,16 @@ export class CutsceneDirector {
         this.setIntroSpeech('', false);
         this.emitIntroBeat('dark_2', {
           phase: 'dark',
+          camLabel: 'CAM-04 // PUREGOLD AISLE 13',
+          exteriorVisible: false,
           clockText: '12:00:02 AM',
           speaker: 'CLERK',
           line: 'Good thing I keep my spare flashlight clipped on...',
           alert: false,
         });
       }
-    } else if (t < sweepEnd) {
-      const dtSweep = t - darkEnd;
+    } else if (indoorT < sweepEnd) {
+      const dtSweep = indoorT - darkEnd;
       const sweepP = Math.min(1, dtSweep / Math.max(1, sweepEnd - darkEnd));
 
       if (!s._introFlashlightTriggered) {
@@ -342,25 +427,29 @@ export class CutsceneDirector {
         this.setIntroSpeech('!', true);
         this.emitIntroBeat('reveal', {
           phase: 'reveal',
+          camLabel: 'CAM-04 // PUREGOLD AISLE 13',
+          exteriorVisible: false,
           clockText: '12:00:03 AM',
           speaker: 'CLERK',
           line: 'WHOA—THE EXPIRED GROCERIES ARE ALIVE?! STAY BACK!',
           alert: true,
         });
       }
-    } else if (t < totalMs) {
+    } else if (indoorT < indoorTotalMs) {
       if (!s._introEngageZoomStarted) {
         s._introEngageZoomStarted = true;
         s.bgm.setMode('combat');
         this.setIntroSpeech('');
         s.cameras?.main?.zoomTo?.(
           CAMERA_CONFIG.combatZoom,
-          Math.max(300, totalMs - sweepEnd),
+          Math.max(300, indoorTotalMs - sweepEnd),
           'Sine.easeOut',
           true
         );
         this.emitIntroBeat('engage', {
           phase: 'engage',
+          camLabel: 'CAM-04 // PUREGOLD AISLE 13',
+          exteriorVisible: false,
           clockText: '12:00:04 AM',
           speaker: 'PA INTERCOM',
           line: 'SHIFT OVERRIDE ACTIVE — SURVIVE UNTIL THE OPENING BELL.',
@@ -369,7 +458,7 @@ export class CutsceneDirector {
       }
       s.darknessAlpha = INTRO_CONFIG.darknessCombatAlpha;
       s.flashlightOn = true;
-      const settleP = Math.min(1, (t - sweepEnd) / Math.max(1, totalMs - sweepEnd));
+      const settleP = Math.min(1, (indoorT - sweepEnd) / Math.max(1, indoorTotalMs - sweepEnd));
       s.aimAngle = 1.5 * (1 - settleP);
       s.facingAngle = s.aimAngle;
       this.creepIntroEnemies(deltaMs, 28);
@@ -386,6 +475,8 @@ export class CutsceneDirector {
     const s = this.scene;
     if (!s.introActive) return;
     s.introActive = false;
+    s._introDoorChimed = true;
+    s._introClosingAnnounced = true;
     this.destroyIntroSpeech();
 
     if (s.player) {

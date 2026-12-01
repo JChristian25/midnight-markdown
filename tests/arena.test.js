@@ -307,7 +307,14 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { PORTAL_CONFIG, STORE_FLOORS, STORE_FLOOR_ORDER } from '../src/config/catalog.js';
+import {
+  HUD_ICONS,
+  INTRO_CONFIG,
+  PORTAL_CONFIG,
+  SKILL_SPRITES,
+  STORE_FLOORS,
+  STORE_FLOOR_ORDER,
+} from '../src/config/catalog.js';
 import { ArenaScene } from '../src/game/ArenaScene.js';
 import { createGame } from '../src/game/createGame.js';
 import {
@@ -1147,5 +1154,58 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     }).not.toThrow();
     expect(scene.activePuddles.length).toBeGreaterThan(0);
     expect(scene.projectiles.getLength()).toBeGreaterThan(0);
+  });
+
+  it('stores all 12 Phase 13 Puregold cutscene, powerup skill, and HUD PNG assets on disk', () => {
+    const publicDir = path.join(process.cwd(), 'public');
+    const urls = [...Object.values(SKILL_SPRITES), ...Object.values(HUD_ICONS)];
+    expect(new Set(urls).size).toBe(12);
+    for (const url of urls) {
+      const diskPath = path.join(publicDir, url.replace(/^\//, ''));
+      expect(fs.existsSync(diskPath), `Missing Phase 13 PNG asset: ${url}`).toBe(true);
+    }
+  });
+
+  it('plays Puregold Branch #13 exterior arrival pre-cutscene before indoor blackout sequence and skips cleanly', () => {
+    const { bus, scene } = bootScene();
+    const beats = [];
+    bus.on(EVENTS.INTRO_BEAT, (payload) => beats.push(payload));
+
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 1313 });
+    expect(scene.introActive).toBe(true);
+    expect(beats[0].phase).toBe('arrival');
+    expect(beats[0].exteriorVisible).toBe(true);
+    expect(beats[0].doorOpen).toBe(false);
+
+    // Step across exterior arrival phase (0 -> 4200ms)
+    for (let i = 0; i < 40; i += 1) {
+      scene.update(0, 100);
+    }
+    const doorBeat = beats.find((b) => b.phase === 'arrival' && b.doorOpen);
+    expect(doorBeat).toBeTruthy();
+    expect(doorBeat.exteriorVisible).toBe(true);
+    expect(doorBeat.line).toContain('TULOY PO KAYO');
+    expect(scene.introElapsedMs).toBeLessThan(INTRO_CONFIG.arrivalDurationMs);
+
+    // Step past arrivalDurationMs (4200ms) -> transitions seamlessly to indoor Puregold shopping cutscene
+    scene.update(0, 100);
+    scene.update(0, 100);
+    scene.update(0, 100);
+    const indoorClosing = beats.find((b) => b.phase === 'closing');
+    expect(indoorClosing).toBeTruthy();
+    expect(indoorClosing.exteriorVisible).toBe(false);
+
+    // Verify skipping directly during exterior arrival still enters active combat immediately
+    const fresh = bootScene();
+    const freshBeats = [];
+    fresh.bus.on(EVENTS.INTRO_BEAT, (payload) => freshBeats.push(payload));
+    fresh.bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 1414 });
+    fresh.scene.update(0, 100);
+    expect(freshBeats.at(-1).phase).toBe('arrival');
+    fresh.bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    const snap = fresh.scene.getDebugSnapshot();
+    expect(snap.introActive).toBe(false);
+    expect(snap.combatActive).toBe(true);
+    expect(snap.flashlightOn).toBe(true);
   });
 });

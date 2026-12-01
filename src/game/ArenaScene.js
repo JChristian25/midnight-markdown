@@ -57,6 +57,8 @@ export class ArenaScene extends Phaser.Scene {
     this.pausedFromPhase = null;
     this.introActive = false;
     this.introElapsedMs = 0;
+    this._introDoorChimed = false;
+    this._introClosingAnnounced = false;
     this._introOutageTriggered = false;
     this._introFlashlightTriggered = false;
     this._introEnemiesSpawned = false;
@@ -773,6 +775,8 @@ export class ArenaScene extends Phaser.Scene {
 
     this.introActive = true;
     this.introElapsedMs = 0;
+    this._introDoorChimed = false;
+    this._introClosingAnnounced = false;
     this._introOutageTriggered = false;
     this._introFlashlightTriggered = false;
     this._introEnemiesSpawned = false;
@@ -813,7 +817,6 @@ export class ArenaScene extends Phaser.Scene {
       }
       cam.setZoom?.(1.12);
       cam.fadeIn?.(560, 6, 8, 14);
-      cam.zoomTo?.(1.42, 2350, 'Sine.easeInOut', true);
     } else {
       this._setCombatCamera();
     }
@@ -827,18 +830,15 @@ export class ArenaScene extends Phaser.Scene {
       floorId: this.floorId,
       totalDurationMs: INTRO_CONFIG.totalDurationMs,
     });
-    this._emitIntroBeat('closing_1', {
-      phase: 'closing',
-      clockText: '11:59:56 PM',
+    this._emitIntroBeat('arrival_1', {
+      phase: 'arrival',
+      camLabel: 'CAM-01 // PUREGOLD ENTRANCE',
+      exteriorVisible: true,
+      doorOpen: false,
+      clockText: '11:58:42 PM',
       speaker: 'CLERK',
-      line: 'Almost clock-out time... let me grab those half-off noodles first.',
+      line: 'Puregold Branch #13... still open just before midnight.',
       alert: false,
-    });
-    this.bus?.emit(EVENTS.ALERT_TOAST, {
-      id: 'intro_store_closing',
-      title: 'PA ANNOUNCEMENT',
-      message: 'Store #13 closing at midnight — please proceed to Checkout',
-      tone: 'info',
     });
 
     const floorCfg = STORE_FLOORS[this.floorId] || STORE_FLOORS.main_market;

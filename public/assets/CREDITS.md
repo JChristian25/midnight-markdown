@@ -30,3 +30,18 @@ Generated specifically for Midnight Markdown and chroma-keyed with transparent b
 - `boss_soda_baron.png`
 - `boss_freezer_king.png`
 - `portal_stairs.png`
+
+## Cutscene, Powerup & HUD Art Assets (Phase 13)
+Custom midnight adaptation & vector emblem assets created for Midnight Markdown:
+- `cutscene_puregold_exterior.png` (Altered Puregold Branch #13 midnight arrival facade)
+- `skill_express_lane.png`
+- `skill_thick_apron.png`
+- `skill_overtime_espresso.png`
+- `skill_barcode_overclock.png`
+- `skill_clearance_shockwave.png`
+- `skill_heavy_bumper.png`
+- `skill_breakroom_coffee.png`
+- `hud_flash_dash.png`
+- `hud_stamps_suki.png`
+- `hud_credits_coin.png`
+- `hud_combo_flame.png`
