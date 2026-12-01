@@ -22,6 +22,7 @@ export class BgmManager {
     this._ducked = false;
     this._mode = 'off';
     this._eerieLevel = 0;
+    this._tempSlowdown = 1;
     this._wobbleTimerId = null;
     this._wobblePhase = 0;
     this._scene = null;
@@ -238,15 +239,33 @@ export class BgmManager {
     return { rate: 0.81, detune: -230, wobbleCents: 54 };
   }
 
+  /**
+   * Temporarily slows or pauses BGM playback rate during the Time-Loop Slow/Freeze anomaly.
+   * @param {number} scale [0..1]
+   */
+  setTempSlowdown(scale = 1) {
+    const next = Math.max(0, Math.min(1, Number(scale)));
+    this._tempSlowdown = Number.isFinite(next) ? next : 1;
+    this._applyEerieToActiveTrack();
+  }
+
   _applyEerieToActiveTrack() {
     if (this._outageTimerId !== null) return;
     const track = this._activeKey ? this._tracks.get(this._activeKey) : null;
     if (!track) return;
     const { rate, detune, wobbleCents } = this._getEerieTuning();
     const wobble = wobbleCents > 0 ? Math.sin(this._wobblePhase) * wobbleCents : 0;
+    const slow = this._tempSlowdown ?? 1;
     try {
-      track.setRate?.(rate);
-      track.setDetune?.(detune + wobble);
+      if (slow <= 0.04) {
+        track.setRate?.(0.18);
+        track.setDetune?.(-900);
+        track.setVolume?.(this._effectiveVolume() * 0.22);
+      } else {
+        track.setRate?.(Math.max(0.22, rate * slow));
+        track.setDetune?.(detune + wobble - (1 - slow) * 520);
+        track.setVolume?.(this._effectiveVolume() * (0.45 + 0.55 * slow));
+      }
     } catch {
       // Ignore
     }

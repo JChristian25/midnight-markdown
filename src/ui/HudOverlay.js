@@ -183,11 +183,20 @@ export class HudOverlay {
       <div class="hud-low-hp-vignette" data-testid="low-hp-vignette" aria-hidden="true"></div>
 
       <div class="hud-time-anomaly" data-hud-time-anomaly hidden aria-live="assertive">
+        <div class="hud-anomaly-slashes" aria-hidden="true">
+          <span class="hud-anomaly-slash hud-anomaly-slash--1"></span>
+          <span class="hud-anomaly-slash hud-anomaly-slash--2"></span>
+        </div>
         <div class="hud-anomaly-scan" aria-hidden="true"></div>
-        <div class="hud-anomaly-card">
-          <span class="hud-anomaly-kicker" data-hud-anomaly-kicker>OPENING BELL REACHED</span>
-          <div class="hud-anomaly-clock" data-hud-anomaly-clock>06:00 AM</div>
-          <span class="hud-anomaly-sub" data-hud-anomaly-sub>SHIFT COMPLETE...</span>
+        <div class="hud-anomaly-cluster">
+          <div class="hud-anomaly-spine" aria-hidden="true">
+            <span data-hud-anomaly-spine-text>ANOMALY</span>
+          </div>
+          <div class="hud-anomaly-card">
+            <span class="hud-anomaly-kicker" data-hud-anomaly-kicker>06:00 AM REACHED</span>
+            <div class="hud-anomaly-clock" data-hud-anomaly-clock>06:00 AM</div>
+            <span class="hud-anomaly-sub" data-hud-anomaly-sub>TIME DILATING...</span>
+          </div>
         </div>
       </div>
 
@@ -382,6 +391,7 @@ export class HudOverlay {
     this._eerieVeil = this.el.querySelector('[data-hud-eerie-veil]');
     this._lowHpVignette = this.el.querySelector('[data-testid="low-hp-vignette"]');
     this._anomalyEl = this.el.querySelector('[data-hud-time-anomaly]');
+    this._anomalySpineEl = this.el.querySelector('[data-hud-anomaly-spine-text]');
     this._anomalyKickerEl = this.el.querySelector('[data-hud-anomaly-kicker]');
     this._anomalyClockEl = this.el.querySelector('[data-hud-anomaly-clock]');
     this._anomalySubEl = this.el.querySelector('[data-hud-anomaly-sub]');
@@ -773,12 +783,12 @@ export class HudOverlay {
     this._anomalyTimerIds.clear();
     if (this._anomalyEl) {
       this._anomalyEl.hidden = true;
-      this._anomalyEl.classList.remove('is-glitch', 'is-rewind', 'is-reset');
+      this._anomalyEl.classList.remove('is-slow', 'is-glitch', 'is-rewind', 'is-reset');
     }
   }
 
   /**
-   * Plays the dramatic 06:00 AM -> corrupted digits -> rewind back to 12:00 AM VHS glitch overlay.
+   * Plays the Slow-Mo -> Total Freeze -> Rewind -> Reality Disperse (12:00 AM) ink-spine overlay.
    */
   _triggerTimeDistortionOverlay(loopNumber = 2) {
     if (!this._anomalyEl) return;
@@ -793,45 +803,56 @@ export class HudOverlay {
     };
 
     this._anomalyEl.hidden = false;
-    this._anomalyKickerEl.textContent = '06:00 AM REACHED';
+    this._anomalyEl.classList.add('is-slow');
+    if (this._anomalySpineEl) this._anomalySpineEl.textContent = '06:00 AM';
+    this._anomalyKickerEl.textContent = 'OPENING BELL // TIME DILATING';
     this._anomalyClockEl.textContent = '06:00 AM';
-    this._anomalySubEl.textContent = 'OPENING BELL RINGING...';
+    this._anomalySubEl.textContent = 'SHIFT SLOWING DOWN...';
 
-    schedule(360, () => {
+    // Stage 2: Total Freeze + Corrupted Ink Tear (850ms)
+    schedule(850, () => {
+      this._anomalyEl.classList.remove('is-slow');
       this._anomalyEl.classList.add('is-glitch');
-      this._anomalyKickerEl.textContent = 'ERR // CLOCK DESYNC';
+      if (this._anomalySpineEl) this._anomalySpineEl.textContent = 'FROZEN';
+      this._anomalyKickerEl.textContent = 'ERR // CLOCK FROZEN';
       this._anomalyClockEl.textContent = '06:89 AM';
-      this._anomalySubEl.textContent = 'OPENING BELL SIGNAL CORRUPTED';
+      this._anomalySubEl.textContent = 'OPENING BELL SIGNAL REJECTED';
     });
-    schedule(560, () => {
+    schedule(1060, () => {
       this._anomalyClockEl.textContent = '99:?? PM';
     });
-    schedule(740, () => {
+    schedule(1220, () => {
       this._anomalyClockEl.textContent = 'ER:0R AM';
     });
-    schedule(920, () => {
+
+    // Stage 2b: Rapid Rewind while frozen (1340..1880ms)
+    schedule(1340, () => {
       this._anomalyEl.classList.add('is-rewind');
+      if (this._anomalySpineEl) this._anomalySpineEl.textContent = 'REWIND';
       this._anomalyKickerEl.textContent = '◀◀ REWINDING SHIFT';
       this._anomalyClockEl.textContent = '05:14 AM';
-      this._anomalySubEl.textContent = 'EXIT SHUTTERS LOCKED';
+      this._anomalySubEl.textContent = 'DISPERSING STORE ELEMENTS...';
     });
-    schedule(1140, () => {
+    schedule(1500, () => {
       this._anomalyClockEl.textContent = '03:41 AM';
     });
-    schedule(1340, () => {
+    schedule(1660, () => {
       this._anomalyClockEl.textContent = '01:58 AM';
     });
-    schedule(1540, () => {
+    schedule(1800, () => {
       this._anomalyClockEl.textContent = '00:19 AM';
     });
-    schedule(1740, () => {
-      this._anomalyEl.classList.remove('is-rewind');
+
+    // Stage 3 & 4: Reality Dispersed + Snap Back to 12:00 AM (1900ms)
+    schedule(1900, () => {
+      this._anomalyEl.classList.remove('is-glitch', 'is-rewind');
       this._anomalyEl.classList.add('is-reset');
-      this._anomalyKickerEl.textContent = `TIME LOOP #${loopNumber} // STORE #13`;
+      if (this._anomalySpineEl) this._anomalySpineEl.textContent = `LOOP #${loopNumber}`;
+      this._anomalyKickerEl.textContent = `TIME LOOP #${loopNumber} // REALITY DISPERSED`;
       this._anomalyClockEl.textContent = '12:00 AM';
-      this._anomalySubEl.textContent = 'YOU NEVER LEFT THE AISLES.';
+      this._anomalySubEl.textContent = 'YOU NEVER LEFT AISLE 13.';
     });
-    schedule(2950, () => {
+    schedule(2900, () => {
       this._clearTimeAnomaly();
     });
   }

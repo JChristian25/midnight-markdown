@@ -264,6 +264,11 @@ export class ArenaScene extends Phaser.Scene {
     this.chestSpawnTimerSec = CHEST_FIRST_SPAWN_SEC;
     this.timeLoopCount = 0;
     this._sixAmWarnedCycle = -1;
+    this.timeAnomalyActive = false;
+    this._timeAnomalyMs = 0;
+    this._timeAnomalyTimeScale = 1;
+    this._timeAnomalyFrozen = false;
+    this._timeAnomalyDispersed = false;
     this.eerieLevel = 0;
     this._eerieAmbienceTimerMs = 8500;
     this._ambientDustAccumMs = 0;
@@ -1223,6 +1228,11 @@ export class ArenaScene extends Phaser.Scene {
     this._regenAccum = 0;
     this.timeLoopCount = 0;
     this._sixAmWarnedCycle = -1;
+    this.timeAnomalyActive = false;
+    this._timeAnomalyMs = 0;
+    this._timeAnomalyTimeScale = 1;
+    this._timeAnomalyFrozen = false;
+    this._timeAnomalyDispersed = false;
     this.eerieLevel = 0;
     this._debugEerieOverride = null;
     this.chestSpawnTimerSec = CHEST_FIRST_SPAWN_SEC;
@@ -1231,7 +1241,13 @@ export class ArenaScene extends Phaser.Scene {
     this._flashlightFlickerMs = 0;
     this._flashlightFlickerDim = 1;
     this.bgm.setEerieLevel(0);
+    this.bgm.setTempSlowdown(1);
     this.sfx.setEerieLevel(0);
+    this.timeAnomalyActive = false;
+    this._timeAnomalyMs = 0;
+    this._timeAnomalyTimeScale = 1;
+    this._timeAnomalyFrozen = false;
+    this._timeAnomalyDispersed = false;
     this.bus?.emit(EVENTS.EERIE_UPDATED, { eerieLevel: 0, floorNumber: 1, loopCount: 0 });
     this.tweens?.resumeAll?.();
     this.bgm.setDuck(false);
@@ -1569,6 +1585,11 @@ export class ArenaScene extends Phaser.Scene {
     this._regenAccum = 0;
     this.timeLoopCount = 0;
     this._sixAmWarnedCycle = -1;
+    this.timeAnomalyActive = false;
+    this._timeAnomalyMs = 0;
+    this._timeAnomalyTimeScale = 1;
+    this._timeAnomalyFrozen = false;
+    this._timeAnomalyDispersed = false;
     this.eerieLevel = 0;
     this._debugEerieOverride = null;
     this.chestSpawnTimerSec = CHEST_FIRST_SPAWN_SEC;
@@ -1577,7 +1598,13 @@ export class ArenaScene extends Phaser.Scene {
     this._flashlightFlickerMs = 0;
     this._flashlightFlickerDim = 1;
     this.bgm.setEerieLevel(0);
+    this.bgm.setTempSlowdown(1);
     this.sfx.setEerieLevel(0);
+    this.timeAnomalyActive = false;
+    this._timeAnomalyMs = 0;
+    this._timeAnomalyTimeScale = 1;
+    this._timeAnomalyFrozen = false;
+    this._timeAnomalyDispersed = false;
     this.bus?.emit(EVENTS.EERIE_UPDATED, { eerieLevel: 0, floorNumber: 1, loopCount: 0 });
     this.tweens?.resumeAll?.();
     this.bgm.setDuck(false);
@@ -1601,6 +1628,11 @@ export class ArenaScene extends Phaser.Scene {
     this._regenAccum = 0;
     this.timeLoopCount = 0;
     this._sixAmWarnedCycle = -1;
+    this.timeAnomalyActive = false;
+    this._timeAnomalyMs = 0;
+    this._timeAnomalyTimeScale = 1;
+    this._timeAnomalyFrozen = false;
+    this._timeAnomalyDispersed = false;
     this.eerieLevel = 0;
     this._debugEerieOverride = null;
     this.chestSpawnTimerSec = CHEST_FIRST_SPAWN_SEC;
@@ -1609,7 +1641,13 @@ export class ArenaScene extends Phaser.Scene {
     this._flashlightFlickerMs = 0;
     this._flashlightFlickerDim = 1;
     this.bgm.setEerieLevel(0);
+    this.bgm.setTempSlowdown(1);
     this.sfx.setEerieLevel(0);
+    this.timeAnomalyActive = false;
+    this._timeAnomalyMs = 0;
+    this._timeAnomalyTimeScale = 1;
+    this._timeAnomalyFrozen = false;
+    this._timeAnomalyDispersed = false;
     this.bus?.emit(EVENTS.EERIE_UPDATED, { eerieLevel: 0, floorNumber: 1, loopCount: 0 });
     this.tweens?.resumeAll?.();
     this.bgm.setDuck(false);
@@ -2121,10 +2159,27 @@ export class ArenaScene extends Phaser.Scene {
       return;
     }
 
-    const deltaMs = clampedDeltaMs;
+    const realDeltaMs = clampedDeltaMs;
+    if (this.timeAnomalyActive) {
+      this._updateTimeAnomalySequence(realDeltaMs);
+    }
+
+    const scale = this.timeAnomalyActive ? this._timeAnomalyTimeScale : 1;
+    if (this.timeAnomalyActive && scale <= 0.001) {
+      // World is completely frozen during the peak of the time loop rewind
+      this._updateLightFlashes(realDeltaMs * 0.25);
+      this._updateVisualCues(realDeltaMs * 0.25);
+      this._renderDarknessOverlay();
+      this._renderEnemyEyeGlows();
+      return;
+    }
+
+    const deltaMs = realDeltaMs * scale;
     const dtSec = deltaMs / 1000;
 
-    this.combatTimeElapsed += dtSec;
+    if (!this.timeAnomalyActive) {
+      this.combatTimeElapsed += dtSec;
+    }
     if (this.shelfThudCooldownMs > 0) {
       this.shelfThudCooldownMs = Math.max(0, this.shelfThudCooldownMs - deltaMs);
     }
@@ -2169,8 +2224,40 @@ export class ArenaScene extends Phaser.Scene {
     this._updateBossProjectiles(deltaMs);
     this._updateEnemies(deltaMs);
     this._updateActiveBoss(deltaMs);
-    this._updateLightFlashes(deltaMs);
-    this._updateVisualCues(deltaMs);
+
+    // Apply slow-motion damping cleanly to physics bodies during slow-down / snap-back ramps
+    if (this.timeAnomalyActive && scale < 0.98) {
+      if (this.player?.body?.velocity) {
+        this.player.setVelocity(
+          this.player.body.velocity.x * scale,
+          this.player.body.velocity.y * scale
+        );
+      }
+      for (const enemy of this._getLivingEnemies()) {
+        if (enemy.body?.velocity) {
+          enemy.setVelocity(enemy.body.velocity.x * scale, enemy.body.velocity.y * scale);
+        }
+      }
+      if (this.activeBoss?.active && !this.activeBoss.isDead && this.activeBoss.body?.velocity) {
+        this.activeBoss.setVelocity(
+          this.activeBoss.body.velocity.x * scale,
+          this.activeBoss.body.velocity.y * scale
+        );
+      }
+      for (const proj of this.projectiles?.getChildren?.() || []) {
+        if (proj.active && proj.body?.velocity) {
+          proj.setVelocity(proj.body.velocity.x * scale, proj.body.velocity.y * scale);
+        }
+      }
+      for (const bp of this.bossProjectiles?.getChildren?.() || []) {
+        if (bp.active && bp.body?.velocity) {
+          bp.setVelocity(bp.body.velocity.x * scale, bp.body.velocity.y * scale);
+        }
+      }
+    }
+
+    this._updateLightFlashes(realDeltaMs);
+    this._updateVisualCues(realDeltaMs);
     this._renderDarknessOverlay();
     this._renderEnemyEyeGlows();
 
@@ -3451,26 +3538,181 @@ export class ArenaScene extends Phaser.Scene {
       });
     }
 
-    // 06:00 AM Distortion Twist -> violently rewinds back to 12:00 AM!
-    if (cycleElapsed >= SHIFT_CYCLE_SEC) {
-      this.timeLoopCount += 1;
-      this._syncEerieLevel(false);
-      this.sfx.playTimeDistortion();
-      this.cameras?.main?.shake?.(440, 0.0088);
-      this.cameras?.main?.flash?.(280, 155, 28, 72, false);
-      this._flashlightFlickerMs = 680;
+    // 06:00 AM Distortion Twist -> Slow-Mo -> Total Freeze -> Random Disperse -> 12:00 AM!
+    if (cycleElapsed >= SHIFT_CYCLE_SEC && !this.timeAnomalyActive) {
+      this._beginTimeLoopAnomaly();
+    }
+  }
 
-      const loopNum = this.timeLoopCount + 1;
-      this.bus?.emit(EVENTS.TIME_DISTORTION, {
-        loopNumber: loopNum,
-        eerieLevel: this.eerieLevel,
-      });
-      this.bus?.emit(EVENTS.ALERT_TOAST, {
-        title: 'TIME ANOMALY',
-        message: `06:00 AM REJECTED // LOOP #${loopNum} — CLOCK RESET TO 12:00 AM`,
-        tone: 'danger',
-        silent: true,
-      });
+  _beginTimeLoopAnomaly() {
+    if (this.timeAnomalyActive) return this.timeLoopCount + 1;
+    this.timeAnomalyActive = true;
+    this._timeAnomalyMs = 0;
+    this._timeAnomalyTimeScale = 1;
+    this._timeAnomalyFrozen = false;
+    this._timeAnomalyDispersed = false;
+
+    this.timeLoopCount += 1;
+    this._sixAmWarnedCycle = this.timeLoopCount - 1;
+    this._syncEerieLevel(false);
+
+    // Protect player throughout the entire distortion + post-snap grace buffer
+    this.invulnTimerMs = Math.max(this.invulnTimerMs, 3600);
+    this.sfx.playTimeDistortion();
+    this.cameras?.main?.zoomTo?.(CAMERA_CONFIG.combatZoom + 0.14, 820, 'Sine.easeInOut', true);
+    this.cameras?.main?.shake?.(260, 0.0045);
+    this._flashlightFlickerMs = 900;
+
+    const loopNum = this.timeLoopCount + 1;
+    this.bus?.emit(EVENTS.TIME_DISTORTION, {
+      loopNumber: loopNum,
+      eerieLevel: this.eerieLevel,
+    });
+    this.bus?.emit(EVENTS.ALERT_TOAST, {
+      title: 'TIME ANOMALY',
+      message: `06:00 AM REJECTED // LOOP #${loopNum} — REALITY DISPERSING`,
+      tone: 'danger',
+      silent: true,
+    });
+    return loopNum;
+  }
+
+  _disperseWorldElementsRandomly() {
+    if (!this.player) return;
+    const px = this.player.x;
+    const py = this.player.y;
+
+    // 1. Dissolve all active projectiles so nothing hits the player on resume
+    for (const proj of [...(this.projectiles?.getChildren?.() || [])]) {
+      if (proj.active) {
+        this._spawnSparks(proj.x, proj.y, 0xeae4d2, 2);
+        proj.destroy();
+      }
+    }
+    for (const bp of [...(this.bossProjectiles?.getChildren?.() || [])]) {
+      if (bp.active) {
+        this._spawnSparks(bp.x, bp.y, 0xf87171, 3);
+        bp.destroy();
+      }
+    }
+
+    // 2. Randomly disperse all living enemies to fresh safe open aisle coordinates
+    for (const enemy of this._getLivingEnemies()) {
+      this._spawnSparks(enemy.x, enemy.y, 0x94a3b8, 3);
+      const randAng = Math.random() * Math.PI * 2;
+      const randDist = 245 + Math.random() * 255;
+      const openPt = findNearestOpenPoint(
+        this.loadedChunks,
+        px + Math.cos(randAng) * randDist,
+        py + Math.sin(randAng) * randDist,
+        (enemy.radius || 14) + 8
+      );
+      enemy.setPosition(openPt.x, openPt.y);
+      enemy.body?.reset?.(openPt.x, openPt.y);
+      enemy.setVelocity?.(0, 0);
+      enemy.knockbackTimerMs = 0;
+      enemy.domino = null;
+      if (enemy.enemyType === 'spoiled_soda') {
+        enemy.aiState = 'approach';
+        enemy.aiTimerMs = 0;
+        clearSpriteTint(enemy);
+      }
+      this._resolveShelfOverlaps(enemy, enemy.radius);
+      this._spawnSparks(enemy.x, enemy.y, 0xdc2626, 4);
+    }
+
+    // 3. Randomly relocate active Mini-Boss to a safe flanking distance
+    if (this.activeBoss?.active && !this.activeBoss.isDead) {
+      const bAng = Math.random() * Math.PI * 2;
+      const bDist = 315 + Math.random() * 115;
+      const bPt = findNearestOpenPoint(
+        this.loadedChunks,
+        px + Math.cos(bAng) * bDist,
+        py + Math.sin(bAng) * bDist,
+        40
+      );
+      this.activeBoss.setPosition(bPt.x, bPt.y);
+      this.activeBoss.body?.reset?.(bPt.x, bPt.y);
+      this.activeBoss.setVelocity?.(0, 0);
+      this.activeBoss.aiState = 'chase';
+      this.activeBoss.aiTimerMs = 900;
+      this._spawnFlare(bPt.x, bPt.y, 0xf87171, 72);
+    }
+
+    // 4. Randomly disperse active Supply Chests (and manifest 1 fresh chest if none exist)
+    if (this.supplyChests.length === 0) {
+      const cAng = Math.random() * Math.PI * 2;
+      const cDist = 185 + Math.random() * 175;
+      this._spawnSupplyChest(px + Math.cos(cAng) * cDist, py + Math.sin(cAng) * cDist, Math.random() < 0.45);
+    } else {
+      for (const chest of this.supplyChests) {
+        if (!chest.active) continue;
+        const cAng = Math.random() * Math.PI * 2;
+        const cDist = 175 + Math.random() * 195;
+        const openPt = findNearestOpenPoint(
+          this.loadedChunks,
+          px + Math.cos(cAng) * cDist,
+          py + Math.sin(cAng) * cDist,
+          20
+        );
+        chest.x = openPt.x;
+        chest.y = openPt.y;
+        chest.baseY = openPt.y;
+        chest.sprite?.setPosition?.(openPt.x, openPt.y);
+        chest.ring?.setPosition?.(openPt.x, openPt.y);
+        this._spawnSparks(openPt.x, openPt.y, 0xfacc15, 6);
+      }
+    }
+
+    this._emitRadarUpdate();
+  }
+
+  _updateTimeAnomalySequence(realDeltaMs) {
+    this._timeAnomalyMs += realDeltaMs;
+    const t = this._timeAnomalyMs;
+    const slowEnd = 850;
+    const freezeEnd = 1900;
+    const totalMs = 2850;
+
+    if (t < slowEnd) {
+      // Stage 1: Dramatic time slow-down
+      const p = Math.min(1, t / slowEnd);
+      this._timeAnomalyTimeScale = Math.max(0.05, Math.pow(1 - p, 2.2));
+      this.bgm.setTempSlowdown(this._timeAnomalyTimeScale);
+    } else if (t < freezeEnd) {
+      // Stage 2: Total freeze while the clock tears & rewinds to 12:00 AM
+      this._timeAnomalyTimeScale = 0;
+      if (!this._timeAnomalyFrozen) {
+        this._timeAnomalyFrozen = true;
+        this.physics.world.pause();
+        this.player?.setVelocity?.(0, 0);
+        for (const e of this._getLivingEnemies()) e.setVelocity?.(0, 0);
+        this.activeBoss?.setVelocity?.(0, 0);
+        this.bgm.setTempSlowdown(0);
+      }
+    } else if (t < totalMs) {
+      // Stage 3 & 4: Reality snap + random element disperse -> smooth ramp back to normal speed
+      if (!this._timeAnomalyDispersed) {
+        this._timeAnomalyDispersed = true;
+        this._timeAnomalyFrozen = false;
+        this._disperseWorldElementsRandomly();
+        this.physics.world.resume();
+        this.cameras?.main?.flash?.(230, 226, 218, 198, false);
+        this.cameras?.main?.shake?.(320, 0.0075);
+        this.cameras?.main?.zoomTo?.(CAMERA_CONFIG.combatZoom, 720, 'Sine.easeOut', true);
+      }
+      const rampP = Math.min(1, (t - freezeEnd) / Math.max(1, totalMs - freezeEnd));
+      this._timeAnomalyTimeScale = 0.2 + 0.8 * Math.pow(rampP, 1.35);
+      this.bgm.setTempSlowdown(this._timeAnomalyTimeScale);
+    } else {
+      // Complete: restore full speed + safe grace invulnerability
+      this.timeAnomalyActive = false;
+      this._timeAnomalyMs = 0;
+      this._timeAnomalyTimeScale = 1;
+      this._timeAnomalyFrozen = false;
+      this._timeAnomalyDispersed = false;
+      this.bgm.setTempSlowdown(1);
+      this.invulnTimerMs = Math.max(this.invulnTimerMs, 950);
     }
   }
 
@@ -4324,7 +4566,7 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   _applyPlayerDamage(amount) {
-    if (!this.combatActive) return;
+    if (!this.combatActive || this.timeAnomalyActive) return;
     const damage = Math.max(0, Math.round(amount));
     this.playerStats.hp = Math.max(0, this.playerStats.hp - damage);
     this.invulnTimerMs = PLAYER_BASE_STATS.invulnMs;
@@ -5896,28 +6138,11 @@ export class ArenaScene extends Phaser.Scene {
 
   debugTriggerTimeDistortion() {
     this.unlockAudio();
-    this.timeLoopCount += 1;
     this.combatTimeElapsed = Math.max(
       this.combatTimeElapsed,
-      this.timeLoopCount * SHIFT_CYCLE_SEC + 0.1
+      (this.timeLoopCount + 1) * SHIFT_CYCLE_SEC + 0.1
     );
-    this._sixAmWarnedCycle = this.timeLoopCount - 1;
-    this._syncEerieLevel(false);
-    this.sfx.playTimeDistortion();
-    this.cameras?.main?.shake?.(440, 0.0088);
-    this.cameras?.main?.flash?.(280, 155, 28, 72, false);
-    this._flashlightFlickerMs = 680;
-    const loopNum = this.timeLoopCount + 1;
-    this.bus?.emit(EVENTS.TIME_DISTORTION, {
-      loopNumber: loopNum,
-      eerieLevel: this.eerieLevel,
-    });
-    this.bus?.emit(EVENTS.ALERT_TOAST, {
-      title: 'TIME ANOMALY',
-      message: `06:00 AM REJECTED // LOOP #${loopNum} — CLOCK RESET TO 12:00 AM`,
-      tone: 'danger',
-      silent: true,
-    });
+    const loopNum = this._beginTimeLoopAnomaly();
     this._emitWaveTick();
     return loopNum;
   }
