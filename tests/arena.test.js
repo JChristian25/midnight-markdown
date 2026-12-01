@@ -1,0 +1,894 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+
+const mockedPhaserState = vi.hoisted(() => {
+  const GameConfigs = [];
+  class MockGraphics {
+    setDepth() { return this; }
+    clear() { return this; }
+    fillStyle() { return this; }
+    lineStyle() { return this; }
+    fillRect() { return this; }
+    strokeRect() { return this; }
+    fillRoundedRect() { return this; }
+    strokeRoundedRect() { return this; }
+    fillCircle() { return this; }
+    strokeCircle() { return this; }
+    fillEllipse() { return this; }
+    fillTriangle() { return this; }
+    beginPath() { return this; }
+    moveTo() { return this; }
+    lineTo() { return this; }
+    arc() { return this; }
+    strokePath() { return this; }
+    generateTexture() { return this; }
+    destroy() {}
+  }
+
+  class MockGameObject {
+    constructor(x = 0, y = 0, key = '') {
+      this.x = x;
+      this.y = y;
+      this.texture = { key };
+      this.width =
+        key === 'clerk_gun' || key === 'clerk_rapid'
+          ? 49
+          : key === 'clerk_cart'
+            ? 35
+            : key.startsWith('boss_')
+              ? 128
+              : 96;
+      this.height = key.startsWith('clerk_') ? 43 : key.startsWith('boss_') ? 128 : 96;
+      this.scaleX = 1;
+      this.scaleY = 1;
+      this.originX = 0.5;
+      this.originY = 0.5;
+      this.displayOriginX = this.width * 0.5;
+      this.displayOriginY = this.height * 0.5;
+      this.rotation = 0;
+      this.alpha = 1;
+      this.visible = true;
+      this.active = true;
+      this.flipX = false;
+      this.tintTopLeft = 0xffffff;
+      this.tintMode = 0;
+      this.body = {
+        velocity: { x: 0, y: 0 },
+        offset: { x: 0, y: 0 },
+        position: { x, y, set(nx, ny) { this.x = nx; this.y = ny; }, copy(p) { this.x = p.x; this.y = p.y; } },
+        prev: { x, y, copy(p) { this.x = p.x; this.y = p.y; } },
+        prevFrame: { x, y, copy(p) { this.x = p.x; this.y = p.y; } },
+        autoFrame: { x, y, copy(p) { this.x = p.x; this.y = p.y; } },
+        blocked: { left: false, right: false, up: false, down: false },
+        isCircle: false,
+        radius: 0,
+        width: this.width,
+        height: this.height,
+        halfWidth: this.width / 2,
+        halfHeight: this.height / 2,
+        setCircle: vi.fn((r, ox = 0, oy = 0) => {
+          this.body.isCircle = true;
+          this.body.radius = r;
+          this.body.offset.x = ox;
+          this.body.offset.y = oy;
+          this.body.width = r * 2 * this.scaleX;
+          this.body.height = r * 2 * this.scaleY;
+          this.body.halfWidth = Math.floor(this.body.width / 2);
+          this.body.halfHeight = Math.floor(this.body.height / 2);
+        }),
+        setSize: vi.fn(),
+        updateFromGameObject: vi.fn(() => {
+          this.body.width = (this.body.isCircle ? this.body.radius * 2 : this.width) * this.scaleX;
+          this.body.height = (this.body.isCircle ? this.body.radius * 2 : this.height) * this.scaleY;
+          this.body.halfWidth = Math.floor(this.body.width / 2);
+          this.body.halfHeight = Math.floor(this.body.height / 2);
+        }),
+        reset: vi.fn((nx, ny) => {
+          this.x = nx;
+          this.y = ny;
+          this.body.velocity.x = 0;
+          this.body.velocity.y = 0;
+        }),
+        updateCenter: vi.fn(),
+      };
+    }
+
+    setDepth() { return this; }
+    setPosition(x, y) { this.x = x; this.y = y; return this; }
+    setVelocity(vx = 0, vy = 0) {
+      this.body.velocity.x = vx;
+      this.body.velocity.y = vy;
+      return this;
+    }
+    setScale(sx, sy = sx) { this.scaleX = sx; this.scaleY = sy; return this; }
+    setDisplaySize(w, h) {
+      this.scaleX = w / (this.width || 1);
+      this.scaleY = h / (this.height || 1);
+      return this;
+    }
+    setOrigin(ox, oy = ox) {
+      this.originX = ox;
+      this.originY = oy;
+      this.displayOriginX = ox * this.width;
+      this.displayOriginY = oy * this.height;
+      return this;
+    }
+    setTexture(key) {
+      this.texture = { key };
+      this.width =
+        key === 'clerk_gun' || key === 'clerk_rapid'
+          ? 49
+          : key === 'clerk_cart'
+            ? 35
+            : key.startsWith('boss_')
+              ? 128
+              : 96;
+      this.height = key.startsWith('clerk_') ? 43 : key.startsWith('boss_') ? 128 : 96;
+      this.displayOriginX = this.originX * this.width;
+      this.displayOriginY = this.originY * this.height;
+      return this;
+    }
+    setRotation(r) { this.rotation = r; return this; }
+    setAlpha(a) { this.alpha = a; return this; }
+    setVisible(v) { this.visible = v; return this; }
+    setFlipX(f) { this.flipX = f; return this; }
+    setTint(c) { this.tintTopLeft = c; return this; }
+    setTintMode(m) { this.tintMode = m; return this; }
+    clearTint() { this.tintTopLeft = 0xffffff; return this; }
+    setBlendMode() { return this; }
+    setCollideWorldBounds() { return this; }
+    destroy() { this.active = false; }
+  }
+
+  class MockGroup {
+    constructor() {
+      this.children = [];
+      this.refresh = vi.fn();
+    }
+    add(child) {
+      if (!this.children.includes(child)) this.children.push(child);
+      return child;
+    }
+    remove(child, _removeFromScene, destroyChild) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) this.children.splice(idx, 1);
+      if (destroyChild && child?.destroy) child.destroy();
+    }
+    getChildren() { return this.children; }
+    getLength() { return this.children.length; }
+    clear(_removeFromScene, destroyChildren) {
+      if (destroyChildren) {
+        for (const c of this.children) c?.destroy?.();
+      }
+      this.children = [];
+    }
+  }
+
+  class MockScene {
+    constructor(config) {
+      this.sceneConfig = config;
+      this._texMap = new Map();
+      this._audioMap = new Map();
+      this._loadedAudio = [];
+      this._loadedImages = [];
+      this.events = { once: vi.fn(), on: vi.fn(), off: vi.fn() };
+      this.registry = {
+        _map: new Map(),
+        set(k, v) { this._map.set(k, v); },
+        get(k) { return this._map.get(k); },
+      };
+      this.textures = {
+        exists: (k) => this._texMap.has(k),
+        get: (k) => this._texMap.get(k) || { source: [{ isCanvas: false }] },
+      };
+      this.cache = {
+        audio: {
+          exists: (k) => this._audioMap.has(k),
+          getKeys: () => [...this._audioMap.keys()],
+        },
+      };
+      this.load = {
+        audio: (key, url) => {
+          this._loadedAudio.push({ key, url });
+          this._audioMap.set(key, true);
+        },
+        image: (key, url) => {
+          this._loadedImages.push({ key, url });
+          this._texMap.set(key, { source: [{ isCanvas: false }] });
+        },
+      };
+      this.make = {
+        graphics: () => {
+          const g = new MockGraphics();
+          g.generateTexture = (key) => {
+            this._texMap.set(key, { source: [{ isCanvas: true }] });
+          };
+          return g;
+        },
+      };
+      this.sound = {
+        mute: false,
+        locked: false,
+        play: vi.fn(() => true),
+        once: vi.fn(),
+        off: vi.fn(),
+      };
+      this.add = {
+        tileSprite: (x, y, _w, _h, key) => new MockGameObject(x, y, key),
+        image: (x, y, key) => new MockGameObject(x, y, key),
+        rectangle: (x, y) => new MockGameObject(x, y, 'rect'),
+        text: (x, y) => new MockGameObject(x, y, 'text'),
+        graphics: () => new MockGraphics(),
+      };
+      this.physics = {
+        world: { setBounds: vi.fn(), pause: vi.fn(), resume: vi.fn() },
+        add: {
+          staticGroup: () => new MockGroup(),
+          group: () => new MockGroup(),
+          sprite: (x, y, key) => new MockGameObject(x, y, key),
+          collider: vi.fn(),
+          overlap: vi.fn(),
+        },
+      };
+      this.input = {
+        keyboard: {
+          addKeys: (spec = {}) => {
+            const keys = {};
+            for (const name of Object.keys(spec)) {
+              keys[name] = { isDown: false };
+            }
+            return keys;
+          },
+          resetKeys: vi.fn(),
+        },
+      };
+      this.cameras = {
+        main: {
+          zoom: 1,
+          scrollX: 0,
+          scrollY: 0,
+          shake: vi.fn(),
+          flash: vi.fn(),
+          setBackgroundColor: vi.fn(),
+          setBounds: vi.fn(),
+          centerOn: vi.fn((cx, cy) => {
+            this.cameras.main.scrollX = cx - 560;
+            this.cameras.main.scrollY = cy - 360;
+          }),
+          setZoom: vi.fn((z) => {
+            this.cameras.main.zoom = z;
+          }),
+          zoomTo: vi.fn((z) => {
+            this.cameras.main.zoom = z;
+          }),
+          startFollow: vi.fn(),
+          stopFollow: vi.fn(),
+        },
+      };
+    }
+  }
+
+  class MockGame {
+    constructor(config) {
+      GameConfigs.push(config);
+      this.config = config;
+      this.registry = {
+        _map: new Map(),
+        set(k, v) { this._map.set(k, v); },
+        get(k) { return this._map.get(k); },
+      };
+      config.callbacks?.preBoot?.(this);
+      this.scene = {
+        getScene: () => config.scene?.[0] || null,
+      };
+    }
+  }
+
+  return { GameConfigs, MockScene, MockGame };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    VERSION: '4.2.1',
+    AUTO: 0,
+    Scale: { FIT: 3, CENTER_BOTH: 1 },
+    TintModes: { MULTIPLY: 0, FILL: 1 },
+    BlendModes: { NORMAL: 0, ADD: 1 },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy', POST_UPDATE: 'postupdate' } },
+    Input: { Keyboard: { KeyCodes: { UP: 38, DOWN: 40, LEFT: 37, RIGHT: 39, W: 87, A: 65, S: 83, D: 68 } } },
+    Math: {
+      DegToRad: (d) => (d * Math.PI) / 180,
+      Angle: { Wrap: (a) => a },
+    },
+    Scene: mockedPhaserState.MockScene,
+    Game: mockedPhaserState.MockGame,
+  },
+}));
+
+import { PORTAL_CONFIG, STORE_FLOORS, STORE_FLOOR_ORDER } from '../src/config/catalog.js';
+import { ArenaScene } from '../src/game/ArenaScene.js';
+import { createGame } from '../src/game/createGame.js';
+import {
+  CHUNK_CONFIG,
+  chunkKey,
+  findNearestOpenPoint,
+  generateChunk,
+  validateChunk,
+  worldToChunk,
+} from '../src/game/infiniteWorld.js';
+import {
+  ARCHETYPES,
+  createRng,
+  generateSupermarketLayout,
+  getDifficultyParams,
+  validateLayout,
+} from '../src/game/layoutGenerator.js';
+import { SfxManager } from '../src/game/sfx.js';
+import { ensureTextures } from '../src/game/textures.js';
+import { EVENTS, EventBus } from '../src/state/events.js';
+
+describe('infiniteWorld chunk streaming & validation', () => {
+  it('maps positive and negative world coordinates to deterministic chunks and keys', () => {
+    expect(CHUNK_CONFIG).toEqual({
+      tileSize: 40,
+      tilesPerChunk: 16,
+      chunkPx: 640,
+      activeRadius: 1,
+    });
+    expect(worldToChunk(320, 320)).toEqual({ cx: 0, cy: 0 });
+    expect(worldToChunk(640, 0)).toEqual({ cx: 1, cy: 0 });
+    expect(worldToChunk(-1, -1)).toEqual({ cx: -1, cy: -1 });
+    expect(worldToChunk(-640, 639)).toEqual({ cx: -1, cy: 0 });
+    expect(chunkKey(-2, 3)).toBe('-2,3');
+  });
+
+  it('generates deterministic, pinch-free 16x16 supermarket chunks across all 4 store floors with 4-tile cross-chunk boulevards', () => {
+    const first = generateChunk(9999, 'main_market', 2, -1);
+    const repeat = generateChunk(9999, 'main_market', 2, -1);
+    expect(first).toEqual(repeat);
+
+    const seenFixtures = new Set();
+
+    for (const floorId of STORE_FLOOR_ORDER) {
+      for (let cy = -2; cy <= 2; cy += 1) {
+        for (let cx = -2; cx <= 2; cx += 1) {
+          const chunk = generateChunk(4242, floorId, cx, cy);
+          const check = validateChunk(chunk);
+          expect(
+            check.valid,
+            `Chunk (${cx},${cy}) on ${floorId} failed: ${check.errors.join('; ')}`
+          ).toBe(true);
+          expect(chunk.grid).toHaveLength(16);
+
+          // Verify outer 2-tile borders + central 2-tile cross-aisles are always floor
+          for (let i = 0; i < 16; i += 1) {
+            expect(chunk.grid[0][i]).toBe('floor');
+            expect(chunk.grid[1][i]).toBe('floor');
+            expect(chunk.grid[14][i]).toBe('floor');
+            expect(chunk.grid[15][i]).toBe('floor');
+            expect(chunk.grid[7][i]).toBe('floor');
+            expect(chunk.grid[8][i]).toBe('floor');
+            expect(chunk.grid[i][0]).toBe('floor');
+            expect(chunk.grid[i][1]).toBe('floor');
+            expect(chunk.grid[i][14]).toBe('floor');
+            expect(chunk.grid[i][15]).toBe('floor');
+            expect(chunk.grid[i][7]).toBe('floor');
+            expect(chunk.grid[i][8]).toBe('floor');
+          }
+
+          if (cx === 0 && cy === 0) {
+            for (let ty = 6; ty <= 9; ty += 1) {
+              for (let tx = 6; tx <= 9; tx += 1) {
+                expect(chunk.grid[ty][tx]).toBe('floor');
+              }
+            }
+          }
+
+          for (const obs of chunk.obstacles) {
+            seenFixtures.add(obs.textureKey);
+          }
+        }
+      }
+    }
+
+    for (const expectedFixture of [
+      'shelf_dry',
+      'shelf_snacks',
+      'shelf_beverages',
+      'shelf_frozen',
+      'shelf_clearance',
+      'shelf_produce',
+      'shelf_checkout',
+      'shelf_pallet',
+    ]) {
+      expect(seenFixtures.has(expectedFixture)).toBe(true);
+    }
+  });
+
+  it('finds unobstructed points inside loaded chunks via findNearestOpenPoint', () => {
+    const chunksMap = new Map();
+    const c00 = generateChunk(1234, 'main_market', 0, 0);
+    chunksMap.set(c00.key, c00);
+
+    // Spawn plaza center (320, 320) is open
+    expect(findNearestOpenPoint(chunksMap, 320, 320, 20)).toEqual({ x: 320, y: 320 });
+
+    // Point centered inside an obstacle resolves outside that obstacle
+    const obs = c00.obstacles[0];
+    const resolved = findNearestOpenPoint(
+      chunksMap,
+      obs.x + obs.width / 2,
+      obs.y + obs.height / 2,
+      20
+    );
+    const cx = Math.max(obs.x, Math.min(resolved.x, obs.x + obs.width));
+    const cy = Math.max(obs.y, Math.min(resolved.y, obs.y + obs.height));
+    expect(Math.hypot(resolved.x - cx, resolved.y - cy)).toBeGreaterThanOrEqual(19.5);
+  });
+});
+
+describe('createRng & legacy layoutGenerator compatibility', () => {
+  it('produces identical deterministic sequences for the same seed', () => {
+    const a = createRng(424242);
+    const b = createRng(424242);
+    const seqA = Array.from({ length: 10 }, () => a());
+    const seqB = Array.from({ length: 10 }, () => b());
+
+    expect(seqA).toEqual(seqB);
+  });
+
+  it('validates legacy supermarket layouts and continuous difficulty ramp beyond 135s', () => {
+    const layout = generateSupermarketLayout({ seed: 7777 });
+    expect(ARCHETYPES).toContain(layout.archetype);
+    expect(validateLayout(layout).valid).toBe(true);
+
+    const t0 = getDifficultyParams(0);
+    const t18 = getDifficultyParams(18);
+    const t42 = getDifficultyParams(42);
+    const t78 = getDifficultyParams(78);
+    const t110 = getDifficultyParams(110);
+    const t200 = getDifficultyParams(200);
+
+    expect(t0.spawnIntervalMs).toBe(2100);
+    expect(t18.weights.spoiled_soda).toBeGreaterThan(0);
+    expect(t42.weights.frozen_meal).toBeGreaterThan(0);
+    expect(t78.maxActive).toBe(28);
+    expect(t110.hpScale).toBeLessThanOrEqual(1.3);
+    expect(t200.hpScale).toBeGreaterThan(1.3);
+    expect(t200.maxActive).toBeGreaterThanOrEqual(29);
+  });
+});
+
+describe('SfxManager', () => {
+  it('safely handles all combat, boss, portal, and slot cues in headless environments', () => {
+    const sfx = new SfxManager(false);
+    expect(() => {
+      sfx.playCartRam(false, 120);
+      sfx.playCartRam(true, 900);
+      sfx.playDominoHit(400);
+      sfx.playPriceTag(false, 560);
+      sfx.playPriceTag(true, 800);
+      sfx.playEnemyHit('expired_can', 200);
+      sfx.playEnemyDefeat('spoiled_soda', 500);
+      sfx.playBossAlert();
+      sfx.playPortalWarp();
+      sfx.playSlotSpin();
+      sfx.playClearancePulse();
+      sfx.playGameOver();
+      sfx.setMuted(true);
+      sfx.detachScene();
+    }).not.toThrow();
+  });
+
+  it('computes stereo pan, routes new boss/portal/slot cues, and enforces mute & cache guards', () => {
+    const playCalls = [];
+    const availableKeys = new Set([
+      'ui_click',
+      'ui_confirm',
+      'ui_upgrade',
+      'ui_error',
+      'tin_hit_1',
+      'tin_hit_2',
+      'tin_hit_3',
+      'soda_hit',
+      'frozen_hit',
+      'domino_smash',
+      'wave_start',
+      'opening_bell',
+    ]);
+
+    const sfx = new SfxManager(false);
+    sfx.attachScene({
+      sound: {
+        mute: false,
+        locked: false,
+        play: (key, config) => {
+          playCalls.push({ key, config });
+          return true;
+        },
+        once: vi.fn(),
+        off: vi.fn(),
+      },
+      cache: { audio: { exists: (key) => availableKeys.has(key) } },
+    });
+
+    expect(sfx.computePan(0)).toBe(-0.75);
+    expect(sfx.computePan(960)).toBe(0);
+    expect(sfx.computePan(1920)).toBe(0.75);
+
+    sfx.playBossAlert();
+    sfx.playPortalWarp();
+    sfx.playSlotSpin();
+    expect(playCalls.map((c) => c.key)).toEqual([
+      'wave_start',
+      'domino_smash',
+      'opening_bell',
+      'ui_upgrade',
+      'ui_click',
+    ]);
+
+    playCalls.length = 0;
+    sfx.setMuted(true);
+    sfx.playPortalWarp();
+    expect(playCalls).toEqual([]);
+  });
+});
+
+describe('ensureTextures', () => {
+  it('generates bright per-floor terrazzo floors, 8 supermarket fixtures, boss/portal fallbacks, and respects exists()', () => {
+    const created = new Map();
+    const floorFillColors = new Map();
+
+    const mockScene = {
+      textures: { exists: (key) => created.has(key) },
+      make: {
+        graphics: () => {
+          const usedColors = [];
+          const g = {
+            fillStyle: (hex) => {
+              usedColors.push(hex);
+              return g;
+            },
+            lineStyle: () => g,
+            fillRect: () => g,
+            strokeRect: () => g,
+            fillRoundedRect: () => g,
+            strokeRoundedRect: () => g,
+            fillCircle: () => g,
+            strokeCircle: () => g,
+            fillEllipse: () => g,
+            fillTriangle: () => g,
+            generateTexture: (key, w, h) => {
+              created.set(key, { w, h });
+              floorFillColors.set(key, usedColors);
+            },
+            destroy: () => {},
+          };
+          return g;
+        },
+      },
+    };
+
+    ensureTextures(mockScene);
+
+    // Bright per-floor textures (80x80) + alias
+    expect(created.get('floor_main_market')).toEqual({ w: 80, h: 80 });
+    expect(created.get('floor_cold_storage')).toEqual({ w: 80, h: 80 });
+    expect(created.get('floor_stockroom')).toEqual({ w: 80, h: 80 });
+    expect(created.get('floor_deli_bakery')).toEqual({ w: 80, h: 80 });
+    expect(created.get('floor_tile')).toEqual({ w: 40, h: 40 });
+
+    // Confirm bright cream & icy palettes instead of dark dungeon slate
+    expect(floorFillColors.get('floor_main_market')).toContain(0xf1ead8);
+    expect(floorFillColors.get('floor_cold_storage')).toContain(0xe1f2f8);
+    expect(floorFillColors.get('floor_stockroom')).toContain(0xeae2d3);
+    expect(floorFillColors.get('floor_deli_bakery')).toContain(0xf6ebd7);
+
+    // 8 crisp 40x40 supermarket furniture fixtures + accents
+    for (const key of [
+      'shelf_dry',
+      'shelf_snacks',
+      'shelf_beverages',
+      'shelf_clearance',
+      'shelf_frozen',
+      'shelf_produce',
+      'shelf_checkout',
+      'shelf_pallet',
+      'accent_aisle_stripe',
+      'accent_caution_mat',
+      'accent_checkout_lane',
+    ]) {
+      expect(created.get(key)).toEqual({ w: 40, h: 40 });
+    }
+
+    // New mini-bosses, portal, and boss projectiles
+    expect(created.get('boss_pallet_golem')).toEqual({ w: 128, h: 128 });
+    expect(created.get('boss_soda_baron')).toEqual({ w: 128, h: 128 });
+    expect(created.get('boss_freezer_king')).toEqual({ w: 128, h: 128 });
+    expect(created.get('portal_stairs')).toEqual({ w: 96, h: 96 });
+    expect(created.get('boss_fizz_orb')).toEqual({ w: 16, h: 16 });
+    expect(created.get('boss_frost_shard')).toEqual({ w: 18, h: 12 });
+
+    // Exists guard skips regeneration
+    let makeCalls = 0;
+    mockScene.make.graphics = () => {
+      makeCalls += 1;
+      return { destroy: () => {} };
+    };
+    ensureTextures(mockScene);
+    expect(makeCalls).toBe(0);
+  });
+});
+
+describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and portals', () => {
+  function bootScene() {
+    const bus = new EventBus();
+    const scene = new ArenaScene({ bus, runState: { sfxMuted: false } });
+    scene.init({ bus, runState: { sfxMuted: false } });
+    scene.preload();
+    scene.create();
+    return { bus, scene };
+  }
+
+  it('configures bright Phaser 4 options without world bounds in createGame', () => {
+    const bus = new EventBus();
+    const runState = { sfxMuted: false };
+    const handle = createGame({ parent: 'game-container', bus, runState });
+    const cfg = mockedPhaserState.GameConfigs.at(-1);
+
+    expect(cfg.type).toBe(0);
+    expect(cfg.width).toBe(1120);
+    expect(cfg.height).toBe(720);
+    expect(cfg.backgroundColor).toBe('#f1ead8');
+    expect(cfg.physics).toEqual({ default: 'arcade', arcade: { debug: false, overlapBias: 24 } });
+    expect(handle.getScene()).toBeInstanceOf(ArenaScene);
+  });
+
+  it('preloads 26 audio files & 20 sprites from disk and starts infinite combat immediately on START_NEW_RUN', () => {
+    const { bus, scene } = bootScene();
+
+    expect(scene._loadedAudio).toHaveLength(26);
+    expect(scene._loadedImages).toHaveLength(20);
+
+    const publicDir = path.join(process.cwd(), 'public');
+    for (const item of [...scene._loadedAudio, ...scene._loadedImages]) {
+      const diskPath = path.join(publicDir, item.url.replace(/^\//, ''));
+      expect(fs.existsSync(diskPath), `Missing asset on disk: ${item.url}`).toBe(true);
+    }
+
+    // Title preview before START_NEW_RUN: no world bounds, 3x3 chunks, 0.92x zoom
+    expect(scene.cameras.main.setBounds).not.toHaveBeenCalled();
+    expect(scene.physics.world.setBounds).not.toHaveBeenCalled();
+    const titleSnap = scene.getDebugSnapshot();
+    expect(titleSnap.phaserVersion).toBe('4.2.1');
+    expect(titleSnap.loadedChunkCount).toBe(9);
+    expect(titleSnap.cameraZoom).toBe(0.92);
+    expect(titleSnap.combatActive).toBe(false);
+
+    // START_NEW_RUN begins infinite combat immediately
+    const layoutEvents = [];
+    bus.on(EVENTS.LAYOUT_GENERATED, (p) => layoutEvents.push(p));
+
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 10101 });
+    const snap = scene.getDebugSnapshot();
+    expect(snap.combatActive).toBe(true);
+    expect(snap.floorId).toBe('main_market');
+    expect(snap.floorNumber).toBe(1);
+    expect(snap.loadedChunkCount).toBe(9);
+    expect(snap.playerChunk).toEqual({ cx: 0, cy: 0 });
+    expect(snap.player.x).toBe(320);
+    expect(snap.player.y).toBe(320);
+    expect(snap.cameraZoom).toBe(1.38);
+    expect(snap.audioCount).toBe(26);
+    expect(snap.spriteKeys).toHaveLength(20);
+    expect(layoutEvents).toHaveLength(1);
+    expect(scene.sound.play).toHaveBeenCalledWith('wave_start', expect.any(Object));
+    expect(scene.sfx.ambientWanted).toBe(true);
+
+    // Safe START_WAVE double-fire guard: should not reset chunks or double-play wave_start
+    const prevPlayCount = scene.sound.play.mock.calls.length;
+    bus.emit(EVENTS.START_WAVE, {
+      waveNumber: 1,
+      playerState: {
+        hp: 100,
+        maxHp: 100,
+        moveSpeed: 215,
+        weapons: [
+          { id: 'cart', tier: 2, rarity: 'rare' },
+          { id: 'pricing_gun', tier: 2, rarity: 'common' },
+        ],
+      },
+    });
+    expect(scene.sound.play.mock.calls.length).toBe(prevPlayCount);
+    expect(scene.player.texture.key).toBe('clerk_rapid');
+  });
+
+  it('streams 3x3 chunks seamlessly across 640px boundaries and recycles distant enemies (> 950px) with zero shelf overlaps', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 5050 });
+
+    const refreshBefore = scene.obstaclesGroup.refresh.mock.calls.length;
+
+    // Cross into chunk (1, 0)
+    scene.player.setPosition(680, 320);
+    scene.update(0, 16);
+    let snap = scene.getDebugSnapshot();
+    expect(snap.playerChunk).toEqual({ cx: 1, cy: 0 });
+    expect(snap.loadedChunkCount).toBe(9);
+    expect(scene.loadedChunks.has('-1,0')).toBe(false);
+    expect(scene.loadedChunks.has('2,0')).toBe(true);
+    expect(scene.obstaclesGroup.refresh.mock.calls.length).toBeGreaterThan(refreshBefore);
+
+    // Cross into negative chunk (-1, -1)
+    scene.player.setPosition(-120, -40);
+    scene.update(0, 16);
+    snap = scene.getDebugSnapshot();
+    expect(snap.playerChunk).toEqual({ cx: -1, cy: -1 });
+    expect(snap.loadedChunkCount).toBe(9);
+    expect(scene.loadedChunks.has('-2,-2')).toBe(true);
+
+    // Spawn enemy inside a shelf area and verify zero overlap + Phaser 4 TintModes.FILL + recycling > 950px
+    const can = scene.debugSpawnEnemy('expired_can', -100, -100);
+    expect(can).toBeTruthy();
+    expect(scene.getDebugSnapshot().enemyShelfOverlaps).toBe(0);
+
+    scene._damageEnemy(can, 5);
+    expect(can.tintTopLeft).toBe(0xffffff);
+    expect(can.tintMode).toBe(1);
+
+    // Sprint player > 950px away and verify enemy recycles cleanly near frontier
+    scene.player.setPosition(1450, 320);
+    scene.update(0, 16);
+    const distAfterRecycle = Math.hypot(can.x - scene.player.x, can.y - scene.player.y);
+    expect(distAfterRecycle).toBeLessThanOrEqual(620);
+    expect(scene.getDebugSnapshot().enemyShelfOverlaps).toBe(0);
+  });
+
+  it('pauses cleanly in-place during DRAFT_OPENED and resumes on DRAFT_RESOLVED with skill multipliers & Clearance Pulse', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'pricing_gun', seed: 2026 });
+
+    const can = scene.debugSpawnEnemy('expired_can', 420, 320);
+    scene._firePriceTag(0, 12, false);
+    const proj = scene.projectiles.getChildren()[0];
+    expect(proj.body.velocity.x).toBeGreaterThan(0);
+
+    scene.update(0, 500);
+    const elapsedBeforeDraft = scene.combatTimeElapsed;
+
+    // DRAFT_OPENED freezes velocities & timer while keeping zoom/chunks/enemies in place
+    bus.emit(EVENTS.DRAFT_OPENED, { source: 'level_up' });
+    expect(scene.combatActive).toBe(false);
+    expect(scene.physics.world.pause).toHaveBeenCalled();
+    expect(proj.body.velocity.x).toBe(0);
+    expect(scene.getDebugSnapshot().cameraZoom).toBe(1.38);
+    expect(scene.getDebugSnapshot().enemiesCount).toBe(1);
+
+    scene.update(0, 100);
+    expect(scene.combatTimeElapsed).toBe(elapsedBeforeDraft);
+
+    // DRAFT_RESOLVED resumes velocities & applies Clearance Pulse + stat multipliers
+    bus.emit(EVENTS.DRAFT_RESOLVED, {
+      playerState: {
+        hp: 100,
+        maxHp: 100,
+        moveSpeed: 247,
+        weapons: [{ id: 'pricing_gun', tier: 1, rarity: 'common' }],
+        skills: {
+          clearance_shockwave: 1,
+          barcode_overclock: 1,
+          overtime_espresso: 1,
+          heavy_bumper: 1,
+        },
+      },
+    });
+    expect(scene.combatActive).toBe(true);
+    expect(scene.physics.world.resume).toHaveBeenCalled();
+    expect(proj.body.velocity.x).toBeGreaterThan(0);
+    expect(scene.combatTimeElapsed).toBe(elapsedBeforeDraft);
+
+    // Clearance Pulse triggers at 4.6s and damages nearby enemy
+    const hpBeforePulse = can.hp;
+    can.setPosition(scene.player.x + 60, scene.player.y);
+    scene._updateClearancePulse(4600);
+    expect(can.hp).toBeLessThan(hpBeforePulse);
+  });
+
+  it('spawns milestone Mini-Bosses, executes boss attacks, emits BOSS_UPDATED/BOSS_DEFEATED, and spawns portals', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 3030 });
+
+    const spawned = [];
+    const updated = [];
+    const defeated = [];
+    const portals = [];
+    bus.on(EVENTS.BOSS_SPAWNED, (e) => spawned.push(e));
+    bus.on(EVENTS.BOSS_UPDATED, (e) => updated.push(e));
+    bus.on(EVENTS.BOSS_DEFEATED, (e) => defeated.push(e));
+    bus.on(EVENTS.PORTAL_SPAWNED, (e) => portals.push(e));
+
+    // Advance to 35s milestone -> Pallet Golem spawns
+    scene.debugAdvanceCombatTime(35);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0].id).toBe('boss_pallet_golem');
+    expect(scene.getDebugSnapshot().activeBoss?.id).toBe('boss_pallet_golem');
+
+    const boss = scene.activeBoss;
+    scene._damageBoss(boss, 50);
+    expect(updated.at(-1).hp).toBe(boss.maxHp - 50);
+
+    // Defeating boss emits BOSS_DEFEATED and spawns nearby Store Floor Portal
+    scene._damageBoss(boss, boss.hp + 100);
+    expect(defeated).toHaveLength(1);
+    expect(defeated[0].bossId).toBe('boss_pallet_golem');
+    expect(defeated[0].credits).toBe(45);
+    expect(scene.getDebugSnapshot().activeBoss).toBeNull();
+    expect(portals).toHaveLength(1);
+    expect(scene.getDebugSnapshot().activePortal).toBeTruthy();
+
+    // Test Soda Baron fizz_nova 8-way projectiles and Freezer King frost_ring
+    const baron = scene.debugSpawnBoss('boss_soda_baron');
+    baron.setPosition(scene.player.x + 200, scene.player.y);
+    baron.attackCooldownMs = 0;
+    scene._updateActiveBoss(16);
+    scene._updateActiveBoss(500);
+    expect(scene.bossProjectiles.getLength()).toBe(8);
+
+    const king = scene.debugSpawnBoss('boss_freezer_king');
+    king.setPosition(scene.player.x + 200, scene.player.y);
+    king.attackCooldownMs = 0;
+    scene._updateActiveBoss(16);
+    scene._updateActiveBoss(500);
+    expect(scene.bossProjectiles.getLength()).toBe(18);
+  });
+
+  it('spawns Store Floor Portals at 42s and warps cleanly across floors emitting FLOOR_CHANGED', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 8888 });
+
+    const portalEvents = [];
+    const floorEvents = [];
+    bus.on(EVENTS.PORTAL_SPAWNED, (e) => portalEvents.push(e));
+    bus.on(EVENTS.FLOOR_CHANGED, (e) => floorEvents.push(e));
+
+    // Damage player first so portal arrival heal is observable
+    scene.debugDamagePlayer(30);
+    expect(scene.getDebugSnapshot().player.hp).toBe(70);
+
+    // Advance 42s -> Portal spawns targeting cold_storage
+    scene.debugAdvanceCombatTime(42);
+    expect(portalEvents).toHaveLength(1);
+    expect(portalEvents[0].floorId).toBe('cold_storage');
+
+    const portal = scene.activePortal;
+    expect(portal).toBeTruthy();
+
+    // Walk within interactRadius (48px) -> warps to Floor 2 (Cold Storage Basement)
+    scene.player.setPosition(portal.x + 10, portal.y);
+    scene.update(0, 16);
+
+    expect(floorEvents).toHaveLength(1);
+    expect(floorEvents[0]).toEqual({
+      floorId: 'cold_storage',
+      floorName: STORE_FLOORS.cold_storage.name,
+      floorNumber: 2,
+      bonusCredits: PORTAL_CONFIG.arrivalBonusCredits,
+      healAmount: PORTAL_CONFIG.healAmount,
+    });
+
+    const snap = scene.getDebugSnapshot();
+    expect(snap.floorId).toBe('cold_storage');
+    expect(snap.floorNumber).toBe(2);
+    expect(snap.player.x).toBe(320);
+    expect(snap.player.y).toBe(320);
+    expect(snap.player.hp).toBe(90);
+    expect(snap.loadedChunkCount).toBe(9);
+    expect(scene.sound.play).toHaveBeenCalledWith('opening_bell', expect.any(Object));
+
+    // debugEnterPortal jumps cleanly to Floor 3 (stockroom)
+    expect(scene.debugEnterPortal()).toBe(true);
+    expect(scene.getDebugSnapshot().floorId).toBe('stockroom');
+    expect(scene.getDebugSnapshot().floorNumber).toBe(3);
+  });
+});

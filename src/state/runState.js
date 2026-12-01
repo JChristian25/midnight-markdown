@@ -1,0 +1,1117 @@
+import {
+  DRAFT_CONFIG,
+  ENEMIES,
+  HEAL_ITEM,
+  MAX_WEAPONS,
+  MINI_BOSSES,
+  PLAYER_BASE_STATS,
+  PORTAL_CONFIG,
+  RARITY_CONFIG,
+  SKILLS,
+  SKILL_IDS,
+  STARTING_CREDITS,
+  STORE_FLOORS,
+  STORE_FLOOR_ORDER,
+  WEAPONS,
+  WEAPON_IDS,
+  WEAPON_SPRITES,
+  getNextMilestoneSec,
+  getWeaponDamage,
+  getWeaponDisplayName,
+} from '../config/catalog.js';
+import { EVENTS } from './events.js';
+
+const TIER2_DELTA_LABELS = {
+  cart: 'Domino chain smashes',
+  pricing_gun: '3-shot burst volley',
+  mop_spinner: 'Soapy floor puddles',
+  barcode_laser: '3-beam piercing fan',
+  can_launcher: '3 cluster mini-bombs',
+};
+
+function formatWeaponSlotNote(slotNumber) {
+  if (slotNumber === 2) return '2nd Weapon Slot';
+  if (slotNumber === 3) return '3rd Weapon Slot';
+  return `${slotNumber}th Weapon Slot`;
+}
+
+const JACKPOT_SKILL_IDS = new Set([
+  'barcode_overclock',
+  'overtime_espresso',
+  'clearance_shockwave',
+]);
+
+const FALLBACK_HEAL_ITEMS = [
+  {
+    id: 'heal_breakroom_coffee',
+    title: HEAL_ITEM.name,
+    badge: 'HEAL',
+    healAmount: HEAL_ITEM.healAmount,
+    description: HEAL_ITEM.description,
+  },
+  {
+    id: 'heal_iced_espresso',
+    title: 'Iced Shift Cold-Brew',
+    badge: 'HEAL',
+    healAmount: 25,
+    description: 'Restore 25 HP immediately',
+  },
+  {
+    id: 'heal_deli_sub',
+    title: 'Midnight Deli Sub',
+    badge: 'HEAL',
+    healAmount: 45,
+    description: 'Restore 45 HP immediately',
+  },
+];
+
+/**
+ * Recursively clones plain JSON-like values so snapshots cannot mutate internal state.
+ */
+function cloneValue(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => cloneValue(item));
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, entry] of Object.entries(value)) {
+      out[key] = cloneValue(entry);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Returns a shuffled shallow copy of an array using Fisher-Yates.
+ */
+function shuffleCopy(list) {
+  const copy = [...list];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+/**
+ * Creates a fresh zero-initialized skill stack map for all SKILL_IDS.
+ */
+function createEmptyBuffs() {
+  const buffs = {};
+  for (const skillId of SKILL_IDS) {
+    buffs[skillId] = 0;
+  }
+  return buffs;
+}
+
+/**
+ * Builds default Checkout Roulette header text for a given draft source and player level.
+ */
+function getDefaultDraftTitle(source, level) {
+  if (source === 'boss_jackpot') {
+    return 'CHECKOUT ROULETTE • BOSS JACKPOT';
+  }
+  if (source === 'manual_spin') {
+    return 'CHECKOUT ROULETTE • MANUAL SPIN';
+  }
+  return `CHECKOUT ROULETTE • LVL ${level} UP`;
+}
+
+/**
+ * Authoritative in-memory state machine for Midnight Markdown's continuous infinite
+ * survival loop, floor escalations, mini-boss milestones, and Slot-Machine skill drafts.
+ */
+export class RunState {
+  /**
+   * @param {import('./events.js').EventBus} bus Shared in-memory event bus.
+   */
+  constructor(bus) {
+    this.bus = bus;
+
+    this.phase = 'title';
+    this.runNumber = 0;
+    this.floorId = 'main_market';
+    this.floorNumber = 1;
+    this.floorName = STORE_FLOORS.main_market.name;
+    this.floorsVisited = [];
+    this.credits = 0;
+    this.totalCreditsEarned = 0;
+    this.xp = 0;
+    this.totalXpEarned = 0;
+    this.level = 1;
+    this.xpToNext = DRAFT_CONFIG.baseXpToLevel;
+    this.hp = PLAYER_BASE_STATS.maxHp;
+    this.weapons = [];
+    this.buffs = createEmptyBuffs();
+    this.combatTimeElapsed = 0;
+    this.nextMilestoneSec = getNextMilestoneSec(0);
+    this.kills = 0;
+    this.bossKills = 0;
+    this.activeBoss = null;
+    this.activePortal = null;
+    this.draft = null;
+    this.pendingDrafts = [];
+    this.currentLayoutMeta = null;
+    this.lastLayoutSignature = null;
+    this.lastLayoutArchetype = null;
+    this.sfxMuted = false;
+    this.bgmMuted = false;
+
+    this._nextDraftId = 1;
+    this._handlingReset = false;
+    this._unsubs = [];
+    this._bindEvents();
+  }
+
+  /**
+   * Computes derived player combat stats from current skill stacks and floor definition.
+   */
+  _getDerivedStats() {
+    const expressStacks = this.buffs.express_lane || 0;
+    const apronStacks = this.buffs.thick_apron || 0;
+    const espressoStacks = this.buffs.overtime_espresso || 0;
+    const overclockStacks = this.buffs.barcode_overclock || 0;
+    const bumperStacks = this.buffs.heavy_bumper || 0;
+
+    const moveSpeed =
+      PLAYER_BASE_STATS.moveSpeed + expressStacks * SKILLS.express_lane.moveSpeedBonus;
+    const maxHp =
+      PLAYER_BASE_STATS.maxHp + apronStacks * SKILLS.thick_apron.maxHpBonus;
+    const damageMultiplier =
+      1 + overclockStacks * SKILLS.barcode_overclock.damageMultPerStack;
+    const cooldownMultiplier = Math.pow(
+      SKILLS.overtime_espresso.cooldownMultPerStack,
+      espressoStacks
+    );
+    const knockbackMultiplier =
+      1 + bumperStacks * SKILLS.heavy_bumper.knockbackMultPerStack;
+    const floorBadge = STORE_FLOORS[this.floorId]?.badgeLabel || '1F • MAIN MARKET';
+
+    return {
+      moveSpeed,
+      maxHp,
+      damageMultiplier,
+      cooldownMultiplier,
+      knockbackMultiplier,
+      floorBadge,
+    };
+  }
+
+  /**
+   * Attaches EventBus listeners for continuous combat, bosses, portals, floors, and damage.
+   */
+  _bindEvents() {
+    if (!this.bus) return;
+
+    this._unsubs.push(
+      this.bus.on(EVENTS.INTRO_COMPLETED, () => {
+        if (this.phase !== 'intro') return;
+        this.phase = 'combat';
+        this.bus?.emit(EVENTS.START_WAVE, {
+          wave: 1,
+          waveNumber: 1,
+          floorId: this.floorId,
+          floorNumber: this.floorNumber,
+          playerState: this.getPlayerCombatStats(),
+        });
+        this._emitStateChanged();
+      }),
+
+      this.bus.on(EVENTS.LAYOUT_GENERATED, (payload) => {
+        if (!payload) return;
+        this.currentLayoutMeta = cloneValue(payload);
+        if (payload.signature !== undefined) {
+          this.lastLayoutSignature = payload.signature;
+        }
+        if (payload.archetype !== undefined) {
+          this.lastLayoutArchetype = payload.archetype;
+        }
+        this._emitStateChanged();
+      }),
+
+      this.bus.on(EVENTS.WAVE_TICK, (payload) => {
+        if (this.phase !== 'combat' || !payload) return;
+        if (typeof payload.combatTimeElapsed === 'number') {
+          this.combatTimeElapsed = Math.max(0, payload.combatTimeElapsed);
+        }
+        if (typeof payload.nextMilestoneSec === 'number') {
+          this.nextMilestoneSec = Math.max(0, payload.nextMilestoneSec);
+        }
+        if (payload.activePortal !== undefined) {
+          this.activePortal = payload.activePortal
+            ? cloneValue(payload.activePortal)
+            : null;
+        }
+        this._emitStateChanged();
+      }),
+
+      this.bus.on(EVENTS.ENEMY_DEFEATED, (payload) => {
+        if (this.phase !== 'combat') return;
+
+        const enemyKey = payload?.enemyId || payload?.type;
+        const enemyDef = enemyKey ? ENEMIES[enemyKey] : null;
+        const rawCredits =
+          payload?.credits !== undefined
+            ? Number(payload.credits)
+            : (enemyDef?.credits ?? 0);
+        const rawXp =
+          payload?.xp !== undefined ? Number(payload.xp) : (enemyDef?.xp ?? 0);
+
+        const floorDef = STORE_FLOORS[this.floorId];
+        const gainedCredits = Math.max(
+          0,
+          Math.round(rawCredits * (floorDef?.creditMult || 1))
+        );
+        const gainedXp = Math.max(0, Math.round(rawXp * (floorDef?.xpMult || 1)));
+
+        this.credits += gainedCredits;
+        this.totalCreditsEarned += gainedCredits;
+        this.kills += 1;
+        this.totalXpEarned += gainedXp;
+
+        const openedDraft = this._awardXpAndCheckLevelUps(gainedXp);
+        if (!openedDraft) {
+          this._emitStateChanged();
+        }
+      }),
+
+      this.bus.on(EVENTS.BOSS_SPAWNED, (payload) => {
+        if ((this.phase !== 'combat' && this.phase !== 'draft') || !payload) return;
+        this._updateActiveBoss(payload);
+        this._emitStateChanged();
+      }),
+
+      this.bus.on(EVENTS.BOSS_UPDATED, (payload) => {
+        if ((this.phase !== 'combat' && this.phase !== 'draft') || !payload) return;
+        this._updateActiveBoss(payload);
+        this._emitStateChanged();
+      }),
+
+      this.bus.on(EVENTS.BOSS_DEFEATED, (payload) => {
+        if (this.phase !== 'combat') return;
+
+        const bossId = payload?.id || payload?.bossId || this.activeBoss?.id;
+        const bossDef = bossId ? MINI_BOSSES[bossId] : null;
+        const rawCredits =
+          payload?.credits !== undefined
+            ? Number(payload.credits)
+            : (bossDef?.credits ?? 0);
+        const rawXp =
+          payload?.xp !== undefined ? Number(payload.xp) : (bossDef?.xp ?? 0);
+
+        const floorDef = STORE_FLOORS[this.floorId];
+        const gainedCredits = Math.max(
+          0,
+          Math.round(rawCredits * (floorDef?.creditMult || 1))
+        );
+        const gainedXp = Math.max(0, Math.round(rawXp * (floorDef?.xpMult || 1)));
+
+        this.activeBoss = null;
+        this.bossKills += 1;
+        this.credits += gainedCredits;
+        this.totalCreditsEarned += gainedCredits;
+        this.totalXpEarned += gainedXp;
+
+        const { maxHp } = this._getDerivedStats();
+        this.hp = Math.min(maxHp, this.hp + 15);
+        this.nextMilestoneSec = getNextMilestoneSec(this.bossKills);
+        this._emitPlayerStatsUpdated();
+
+        const openedLevelDraft = this._awardXpAndCheckLevelUps(gainedXp);
+        const openedJackpot = this._enqueueOrOpenDraft({
+          source: 'boss_jackpot',
+          title: getDefaultDraftTitle('boss_jackpot', this.level),
+        });
+
+        if (!openedLevelDraft && !openedJackpot) {
+          this._emitStateChanged();
+        } else if (openedLevelDraft && !openedJackpot) {
+          // Ensure pendingDraftsCount reflects the newly queued boss_jackpot
+          this._emitStateChanged();
+        }
+      }),
+
+      this.bus.on(EVENTS.PORTAL_SPAWNED, (payload) => {
+        if (this.phase !== 'combat' && this.phase !== 'draft') return;
+        this.activePortal = payload ? cloneValue(payload) : null;
+        this._emitStateChanged();
+      }),
+
+      this.bus.on(EVENTS.FLOOR_CHANGED, (payload) => {
+        if (this.phase !== 'combat' && this.phase !== 'draft') return;
+
+        const fallbackIdx = this.floorNumber % STORE_FLOOR_ORDER.length;
+        const nextFloorId = payload?.floorId || STORE_FLOOR_ORDER[fallbackIdx];
+        const floorDef = STORE_FLOORS[nextFloorId];
+
+        this.floorId = nextFloorId;
+        this.floorName = payload?.floorName || floorDef?.name || this.floorName;
+        this.floorNumber =
+          typeof payload?.floorNumber === 'number'
+            ? payload.floorNumber
+            : this.floorNumber + 1;
+
+        if (!this.floorsVisited.includes(this.floorId)) {
+          this.floorsVisited.push(this.floorId);
+        }
+
+        const bonusCredits = Math.max(
+          0,
+          Number(payload?.bonusCredits ?? PORTAL_CONFIG.arrivalBonusCredits ?? 0)
+        );
+        const healAmount = Math.max(
+          0,
+          Number(payload?.healAmount ?? PORTAL_CONFIG.healAmount ?? 0)
+        );
+
+        this.credits += bonusCredits;
+        this.totalCreditsEarned += bonusCredits;
+        const { maxHp } = this._getDerivedStats();
+        this.hp = Math.min(maxHp, this.hp + healAmount);
+        this.activePortal = null;
+
+        this._emitPlayerStatsUpdated();
+        this._emitStateChanged();
+      }),
+
+      this.bus.on(EVENTS.MANUAL_SPIN_REQUESTED, () => {
+        this.spinManualSlot();
+      }),
+
+      this.bus.on(EVENTS.PLAYER_DAMAGED, (payload) => {
+        if (this.phase !== 'combat') return;
+
+        const { maxHp } = this._getDerivedStats();
+        const nextHp =
+          typeof payload?.hp === 'number'
+            ? payload.hp
+            : this.hp - Math.max(0, Number(payload?.damage ?? 0));
+
+        this.hp = Math.max(0, Math.min(maxHp, nextHp));
+        if (typeof payload?.combatTimeElapsed === 'number') {
+          this.combatTimeElapsed = Math.max(0, payload.combatTimeElapsed);
+        }
+
+        if (this.hp <= 0) {
+          this.phase = 'gameover';
+          this.draft = null;
+          this.pendingDrafts = [];
+          this.activeBoss = null;
+          this.activePortal = null;
+          this.bus.emit(EVENTS.RUN_ENDED, { outcome: 'gameover' });
+        }
+        this._emitStateChanged();
+      }),
+
+      this.bus.on(EVENTS.RESET_TO_TITLE, () => {
+        if (this._handlingReset) return;
+        this.phase = 'title';
+        this._resetRunStats();
+        this._emitStateChanged();
+      })
+    );
+  }
+
+  /**
+   * Updates the active mini-boss banner state from a spawned/updated payload.
+   */
+  _updateActiveBoss(payload) {
+    const id = payload.id || this.activeBoss?.id || 'boss_pallet_golem';
+    const def = MINI_BOSSES[id];
+    const maxHp = Math.max(
+      1,
+      Number(payload.maxHp ?? this.activeBoss?.maxHp ?? def?.hp ?? 1)
+    );
+    const hp = Math.max(
+      0,
+      Math.min(maxHp, Number(payload.hp ?? this.activeBoss?.hp ?? maxHp))
+    );
+
+    this.activeBoss = {
+      id,
+      name: payload.name || def?.name || this.activeBoss?.name || 'Mini-Boss',
+      tagline: payload.tagline || def?.tagline || this.activeBoss?.tagline || '',
+      hp,
+      maxHp,
+    };
+  }
+
+  /**
+   * Adds XP, performs any level-ups crossed, and opens/queues level_up drafts.
+   * @returns {boolean} True if a draft was immediately opened from combat.
+   */
+  _awardXpAndCheckLevelUps(gainedXp) {
+    if (gainedXp <= 0) return false;
+    this.xp += gainedXp;
+    let opened = false;
+
+    while (this.xp >= this.xpToNext) {
+      this.xp -= this.xpToNext;
+      this.level += 1;
+      this.xpToNext =
+        DRAFT_CONFIG.baseXpToLevel + (this.level - 1) * DRAFT_CONFIG.xpStepPerLevel;
+
+      if (
+        this._enqueueOrOpenDraft({
+          source: 'level_up',
+          title: getDefaultDraftTitle('level_up', this.level),
+        })
+      ) {
+        opened = true;
+      }
+    }
+
+    return opened;
+  }
+
+  /**
+   * Opens a draft immediately when in combat, or appends it to pendingDrafts while already drafting.
+   * @returns {boolean} True if opened immediately.
+   */
+  _enqueueOrOpenDraft({ source, title }) {
+    const resolvedTitle = title || getDefaultDraftTitle(source, this.level);
+    if (this.phase === 'combat') {
+      this.openDraft({ source, title: resolvedTitle });
+      return true;
+    }
+    if (this.phase === 'draft') {
+      this.pendingDrafts.push({ source, title: resolvedTitle });
+    }
+    return false;
+  }
+
+  /**
+   * Resets all per-run fields without touching persistent layout history or SFX mute.
+   */
+  _resetRunStats() {
+    this.floorId = 'main_market';
+    this.floorNumber = 1;
+    this.floorName = STORE_FLOORS.main_market.name;
+    this.floorsVisited = [];
+    this.credits = 0;
+    this.totalCreditsEarned = 0;
+    this.xp = 0;
+    this.totalXpEarned = 0;
+    this.level = 1;
+    this.xpToNext = DRAFT_CONFIG.baseXpToLevel;
+    this.hp = PLAYER_BASE_STATS.maxHp;
+    this.weapons = [];
+    this.buffs = createEmptyBuffs();
+    this.combatTimeElapsed = 0;
+    this.nextMilestoneSec = getNextMilestoneSec(0);
+    this.kills = 0;
+    this.bossKills = 0;
+    this.activeBoss = null;
+    this.activePortal = null;
+    this.draft = null;
+    this.pendingDrafts = [];
+    this.currentLayoutMeta = null;
+  }
+
+  _emitStateChanged() {
+    this.bus?.emit(EVENTS.STATE_CHANGED, this.getSnapshot());
+  }
+
+  _emitPlayerStatsUpdated() {
+    this.bus?.emit(EVENTS.PLAYER_STATS_UPDATED, this.getPlayerCombatStats());
+  }
+
+  _emitUiSfx(kind) {
+    this.bus?.emit(EVENTS.UI_SFX, { kind });
+  }
+
+  /**
+   * Starts a fresh continuous supermarket run in the opening shopping/blackout intro sequence.
+   * @param {string} starterWeaponId
+   */
+  startRun(starterWeaponId) {
+    if (!WEAPON_IDS.includes(starterWeaponId) || !WEAPONS[starterWeaponId]) {
+      throw new Error(`Invalid starter weapon: ${starterWeaponId}`);
+    }
+
+    const previousSignature = this.lastLayoutSignature;
+    const previousArchetype = this.lastLayoutArchetype;
+
+    this.runNumber += 1;
+    this._resetRunStats();
+
+    this.phase = 'intro';
+    this.floorId = 'main_market';
+    this.floorNumber = 1;
+    this.floorName = STORE_FLOORS.main_market.name;
+    this.floorsVisited = ['main_market'];
+    this.credits = STARTING_CREDITS;
+    this.weapons = [{ id: starterWeaponId, tier: 1, rarity: 'common' }];
+    this.nextMilestoneSec = getNextMilestoneSec(0);
+
+    this.bus?.emit(EVENTS.START_NEW_RUN, {
+      starterWeaponId,
+      previousSignature,
+      previousArchetype,
+    });
+    this.bus?.emit(EVENTS.INTRO_STARTED, {
+      starterWeaponId,
+      floorId: this.floorId,
+      floorNumber: this.floorNumber,
+    });
+    this._emitStateChanged();
+    this._emitUiSfx('confirm');
+  }
+
+  /**
+   * Requests skipping the opening supermarket intro cutscene when currently active.
+   */
+  skipIntro() {
+    if (this.phase !== 'intro') return;
+    this.bus?.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    this._emitUiSfx('click');
+  }
+
+  /**
+   * Builds the full list of currently eligible upgrade choices across weapons, skills, and heals.
+   */
+  _buildCandidatePools() {
+    const derived = this._getDerivedStats();
+    const weaponChoices = [];
+    const powerSkillChoices = [];
+    const standardSkillChoices = [];
+
+    if (this.weapons.length < MAX_WEAPONS) {
+      const ownedIds = new Set(this.weapons.map((w) => w.id));
+      const slotNote = formatWeaponSlotNote(this.weapons.length + 1);
+      for (const weaponId of WEAPON_IDS) {
+        if (ownedIds.has(weaponId)) continue;
+        const tier1 = WEAPONS[weaponId].tiers[1];
+        const baseDmg = getWeaponDamage({ id: weaponId, tier: 1, rarity: 'common' });
+        weaponChoices.push({
+          id: `unlock_${weaponId}`,
+          type: 'unlock_weapon',
+          weaponId,
+          badge: 'NEW WEAPON',
+          category: 'WEAPON',
+          title: tier1.name,
+          subtitle: 'Tier 1 • Common 1.0×',
+          description: tier1.summary,
+          deltaText: `${baseDmg} DMG • Auto-fires`,
+          preserveNote: slotNote,
+          icon: WEAPON_SPRITES[weaponId] || WEAPON_SPRITES.cart,
+          isJackpot: true,
+        });
+      }
+    }
+
+    for (const weapon of this.weapons) {
+      const rarityLabel = RARITY_CONFIG[weapon.rarity]?.label || 'Common';
+      const sprite = WEAPON_SPRITES[weapon.id] || WEAPON_SPRITES.cart;
+
+      if (weapon.tier === 1) {
+        const tier2 = WEAPONS[weapon.id].tiers[2];
+        weaponChoices.push({
+          id: `tier_${weapon.id}`,
+          type: 'tier_upgrade',
+          weaponId: weapon.id,
+          badge: 'TIER 2',
+          category: 'EVOLVE',
+          title: tier2.name,
+          subtitle: `${getWeaponDisplayName(weapon)} → Tier 2`,
+          description: tier2.summary,
+          deltaText: TIER2_DELTA_LABELS[weapon.id] || tier2.name,
+          preserveNote: `keeps ${rarityLabel}`,
+          icon: sprite,
+          isJackpot: true,
+        });
+      }
+
+      if (weapon.rarity === 'common') {
+        const beforeDmg = getWeaponDamage(weapon);
+        const afterDmg = getWeaponDamage({ ...weapon, rarity: 'rare' });
+        weaponChoices.push({
+          id: `rarity_${weapon.id}`,
+          type: 'rarity_upgrade',
+          weaponId: weapon.id,
+          badge: 'RARE 1.5×',
+          category: 'RARITY',
+          title: `${getWeaponDisplayName(weapon)} (Rare)`,
+          subtitle: 'Common 1.0× → Rare 1.5×',
+          description: 'Markdown foil polish boosts base weapon damage by 1.5×.',
+          deltaText: `${beforeDmg} → ${afterDmg} DMG`,
+          preserveNote: `keeps Tier ${weapon.tier}`,
+          icon: sprite,
+          isJackpot: true,
+        });
+      }
+    }
+
+    for (const skillId of SKILL_IDS) {
+      const def = SKILLS[skillId];
+      const stacks = this.buffs[skillId] || 0;
+      if (stacks >= def.maxStacks) continue;
+
+      const nextStacks = stacks + 1;
+      const choice = {
+        id: `skill_${skillId}`,
+        type: 'skill',
+        skillId,
+        badge: def.badge,
+        category: 'SKILL',
+        title: def.name,
+        subtitle: `Rank ${stacks} → ${nextStacks} / ${def.maxStacks}`,
+        description: def.description,
+        deltaText: this._formatSkillDelta(skillId, nextStacks, derived),
+        preserveNote: `Stack ${nextStacks}/${def.maxStacks}`,
+        icon: null,
+        isJackpot: JACKPOT_SKILL_IDS.has(skillId),
+      };
+
+      if (JACKPOT_SKILL_IDS.has(skillId)) {
+        powerSkillChoices.push(choice);
+      } else {
+        standardSkillChoices.push(choice);
+      }
+    }
+
+    const healCandidate =
+      this.hp < derived.maxHp
+        ? {
+            id: FALLBACK_HEAL_ITEMS[0].id,
+            type: 'heal',
+            healAmount: FALLBACK_HEAL_ITEMS[0].healAmount,
+            badge: 'HEAL',
+            category: 'COFFEE',
+            title: FALLBACK_HEAL_ITEMS[0].title,
+            subtitle: `HP ${Math.ceil(this.hp)} → ${Math.min(
+              derived.maxHp,
+              Math.ceil(this.hp) + FALLBACK_HEAL_ITEMS[0].healAmount
+            )}`,
+            description: FALLBACK_HEAL_ITEMS[0].description,
+            deltaText: `+${FALLBACK_HEAL_ITEMS[0].healAmount} HP`,
+            preserveNote: 'Breakroom Refill',
+            icon: null,
+            isJackpot: false,
+          }
+        : null;
+
+    return {
+      weaponChoices,
+      powerSkillChoices,
+      standardSkillChoices,
+      healCandidate,
+    };
+  }
+
+  /**
+   * Formats a crisp stat-delta badge string for a skill reel card.
+   */
+  _formatSkillDelta(skillId, nextStacks, derived) {
+    if (skillId === 'express_lane') {
+      const next = derived.moveSpeed + SKILLS.express_lane.moveSpeedBonus;
+      return `${derived.moveSpeed} → ${next} SPD`;
+    }
+    if (skillId === 'thick_apron') {
+      const next = derived.maxHp + SKILLS.thick_apron.maxHpBonus;
+      return `${derived.maxHp} → ${next} HP (+25 Heal)`;
+    }
+    if (skillId === 'overtime_espresso') {
+      const curPct = Math.round(derived.cooldownMultiplier * 100);
+      const nextPct = Math.round(
+        Math.pow(SKILLS.overtime_espresso.cooldownMultPerStack, nextStacks) * 100
+      );
+      return `${curPct}% → ${nextPct}% CD`;
+    }
+    if (skillId === 'barcode_overclock') {
+      const curPct = Math.round(derived.damageMultiplier * 100);
+      const nextPct = Math.round(
+        (1 + nextStacks * SKILLS.barcode_overclock.damageMultPerStack) * 100
+      );
+      return `${curPct}% → ${nextPct}% DMG`;
+    }
+    if (skillId === 'heavy_bumper') {
+      const curPct = Math.round(derived.knockbackMultiplier * 100);
+      const nextPct = Math.round(
+        (1 + nextStacks * SKILLS.heavy_bumper.knockbackMultPerStack) * 100
+      );
+      return `${curPct}% → ${nextPct}% KB`;
+    }
+    const pulseDmg = SKILLS.clearance_shockwave.pulseDamageBase * nextStacks;
+    return `Pulse Lv.${nextStacks} (${pulseDmg} DMG)`;
+  }
+
+  /**
+   * Generates 3 distinct reel choices tailored to the draft source, always padding
+   * with distinct heal options if the player has maxed all weapons and skills.
+   */
+  _generateDraftChoices(source, avoidSignature = null) {
+    const targetCount = DRAFT_CONFIG.choicesCount;
+    const pools = this._buildCandidatePools();
+
+    const pickOnce = () => {
+      const selected = [];
+      const seenIds = new Set();
+      const addChoice = (choice) => {
+        if (!choice || seenIds.has(choice.id) || selected.length >= targetCount) {
+          return false;
+        }
+        seenIds.add(choice.id);
+        selected.push(choice);
+        return true;
+      };
+
+      const weapons = shuffleCopy(pools.weaponChoices);
+      const powerSkills = shuffleCopy(pools.powerSkillChoices);
+      const otherSkills = shuffleCopy(pools.standardSkillChoices);
+
+      if (source === 'boss_jackpot') {
+        for (const w of weapons.slice(0, 2)) addChoice(w);
+        for (const s of powerSkills) addChoice(s);
+        for (const w of weapons.slice(2)) addChoice(w);
+        for (const s of otherSkills) addChoice(s);
+      } else {
+        const allSkills = shuffleCopy([
+          ...powerSkills,
+          ...otherSkills,
+          ...(pools.healCandidate ? [pools.healCandidate] : []),
+        ]);
+        const maxWeaponSlots = allSkills.length >= 1 ? 2 : targetCount;
+        const mixed = shuffleCopy([
+          ...weapons.slice(0, maxWeaponSlots),
+          ...allSkills,
+        ]);
+        for (const item of mixed) addChoice(item);
+        for (const w of weapons) addChoice(w);
+      }
+
+      if (pools.healCandidate) {
+        addChoice(pools.healCandidate);
+      }
+
+      const derived = this._getDerivedStats();
+      for (const fallback of FALLBACK_HEAL_ITEMS) {
+        if (selected.length >= targetCount) break;
+        addChoice({
+          id: fallback.id,
+          type: 'heal',
+          healAmount: fallback.healAmount,
+          badge: fallback.badge,
+          category: 'COFFEE',
+          title: fallback.title,
+          subtitle: `HP ${Math.ceil(this.hp)} → ${Math.min(
+            derived.maxHp,
+            Math.ceil(this.hp) + fallback.healAmount
+          )}`,
+          description: fallback.description,
+          deltaText: `+${fallback.healAmount} HP`,
+          preserveNote: 'Breakroom Refill',
+          icon: null,
+          isJackpot: false,
+        });
+      }
+
+      return selected;
+    };
+
+    let best = pickOnce();
+    if (avoidSignature) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const sig = best.map((c) => c.id).sort().join('|');
+        if (sig !== avoidSignature) break;
+        best = pickOnce();
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Opens a Checkout Roulette draft modal with 3 distinct reel choices and pauses combat.
+   * @param {{ source?: 'level_up' | 'boss_jackpot' | 'manual_spin', title?: string }} [options]
+   */
+  openDraft({ source = 'level_up', title } = {}) {
+    const choices = this._generateDraftChoices(source);
+    this.phase = 'draft';
+    this.draft = {
+      id: this._nextDraftId,
+      source,
+      title: title || getDefaultDraftTitle(source, this.level),
+      rerollCost: DRAFT_CONFIG.rerollCost,
+      rerollCount: 0,
+      choices,
+    };
+    this._nextDraftId += 1;
+
+    this.bus?.emit(EVENTS.DRAFT_OPENED, cloneValue(this.draft));
+    this._emitStateChanged();
+    return cloneValue(this.draft);
+  }
+
+  /**
+   * Spends 40 cr during active combat to trigger an immediate manual Checkout Roulette spin.
+   * @returns {{ ok: boolean, reason?: string }}
+   */
+  spinManualSlot() {
+    if (this.phase !== 'combat') {
+      this._emitUiSfx('error');
+      return { ok: false, reason: 'not_in_combat' };
+    }
+    if (this.credits < DRAFT_CONFIG.manualSpinCost) {
+      this._emitUiSfx('error');
+      return { ok: false, reason: 'insufficient_credits' };
+    }
+
+    this.credits -= DRAFT_CONFIG.manualSpinCost;
+    this.openDraft({
+      source: 'manual_spin',
+      title: getDefaultDraftTitle('manual_spin', this.level),
+    });
+    this._emitUiSfx('spin');
+    return { ok: true };
+  }
+
+  /**
+   * Spends 15 cr during an active draft to re-spin all 3 Checkout Roulette reels.
+   * @returns {{ ok: boolean, reason?: string, draft?: object }}
+   */
+  rerollDraft() {
+    if (this.phase !== 'draft' || !this.draft) {
+      this._emitUiSfx('error');
+      return { ok: false, reason: 'not_in_draft' };
+    }
+    if (this.credits < DRAFT_CONFIG.rerollCost) {
+      this._emitUiSfx('error');
+      return { ok: false, reason: 'insufficient_credits' };
+    }
+
+    const previousSig = this.draft.choices
+      .map((c) => c.id)
+      .sort()
+      .join('|');
+
+    this.credits -= DRAFT_CONFIG.rerollCost;
+    this.draft.rerollCount += 1;
+    this.draft.choices = this._generateDraftChoices(this.draft.source, previousSig);
+
+    this.bus?.emit(EVENTS.DRAFT_OPENED, cloneValue(this.draft));
+    this._emitStateChanged();
+    this._emitUiSfx('spin');
+    return { ok: true, draft: cloneValue(this.draft) };
+  }
+
+  /**
+   * Applies one of the 3 active draft choices (0..2) and either opens the next
+   * queued draft or returns directly to continuous combat.
+   * @param {number} index
+   * @returns {{ ok: boolean, reason?: string, choice?: object }}
+   */
+  pickDraftChoice(index) {
+    if (this.phase !== 'draft' || !this.draft) {
+      this._emitUiSfx('error');
+      return { ok: false, reason: 'not_in_draft' };
+    }
+    if (
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= this.draft.choices.length
+    ) {
+      this._emitUiSfx('error');
+      return { ok: false, reason: 'invalid_choice' };
+    }
+
+    const choice = cloneValue(this.draft.choices[index]);
+    this._applyDraftChoice(choice);
+
+    this._emitPlayerStatsUpdated();
+    this._emitUiSfx('upgrade');
+
+    if (this.pendingDrafts.length > 0) {
+      const nextDraft = this.pendingDrafts.shift();
+      this.openDraft(nextDraft);
+    } else {
+      this.phase = 'combat';
+      this.draft = null;
+      this.bus?.emit(EVENTS.DRAFT_RESOLVED, {
+        choice: cloneValue(choice),
+        playerState: this.getPlayerCombatStats(),
+      });
+      this._emitStateChanged();
+    }
+
+    return { ok: true, choice };
+  }
+
+  /**
+   * Mutates weapons, buffs, or HP for the selected draft reel choice.
+   */
+  _applyDraftChoice(choice) {
+    if (choice.type === 'unlock_weapon') {
+      const alreadyOwned = this.weapons.some((w) => w.id === choice.weaponId);
+      if (!alreadyOwned && this.weapons.length < MAX_WEAPONS && WEAPONS[choice.weaponId]) {
+        this.weapons.push({ id: choice.weaponId, tier: 1, rarity: 'common' });
+      }
+      return;
+    }
+
+    if (choice.type === 'tier_upgrade') {
+      const weapon = this.weapons.find((w) => w.id === choice.weaponId);
+      if (weapon && weapon.tier === 1) {
+        // Strictly preserve existing weapon.rarity
+        weapon.tier = 2;
+      }
+      return;
+    }
+
+    if (choice.type === 'rarity_upgrade') {
+      const weapon = this.weapons.find((w) => w.id === choice.weaponId);
+      if (weapon && weapon.rarity === 'common') {
+        // Strictly preserve existing weapon.tier
+        weapon.rarity = 'rare';
+      }
+      return;
+    }
+
+    if (choice.type === 'skill') {
+      const def = SKILLS[choice.skillId];
+      if (!def) return;
+      const curStacks = this.buffs[choice.skillId] || 0;
+      if (curStacks < def.maxStacks) {
+        this.buffs[choice.skillId] = curStacks + 1;
+        if (choice.skillId === 'thick_apron') {
+          const { maxHp } = this._getDerivedStats();
+          this.hp = Math.min(maxHp, this.hp + def.healOnBuy);
+        }
+      }
+      return;
+    }
+
+    if (choice.type === 'heal') {
+      const { maxHp } = this._getDerivedStats();
+      const amount = Math.max(0, Number(choice.healAmount ?? HEAL_ITEM.healAmount));
+      this.hp = Math.min(maxHp, this.hp + amount);
+    }
+  }
+
+  /**
+   * Debug / automated-test helper to open a draft immediately during an active run.
+   * @param {'level_up' | 'boss_jackpot' | 'manual_spin'} [source='level_up']
+   */
+  triggerDebugDraft(source = 'level_up') {
+    if (this.phase === 'title' || this.phase === 'intro' || this.phase === 'gameover') {
+      return { ok: false, reason: 'no_active_run' };
+    }
+    const draft = this.openDraft({ source });
+    return { ok: true, draft };
+  }
+
+  /**
+   * Returns to the title screen while preserving layout history and audio mute state.
+   */
+  resetToTitle() {
+    this._handlingReset = true;
+    try {
+      this.phase = 'title';
+      this._resetRunStats();
+      this.bus?.emit(EVENTS.RESET_TO_TITLE);
+      this._emitStateChanged();
+      this._emitUiSfx('click');
+    } finally {
+      this._handlingReset = false;
+    }
+  }
+
+  /**
+   * Toggles SFX mute state and notifies audio subscribers.
+   */
+  toggleSfx() {
+    this.sfxMuted = !this.sfxMuted;
+    this.bus?.emit(EVENTS.SFX_TOGGLE, { muted: this.sfxMuted });
+    this._emitStateChanged();
+    this._emitUiSfx('click');
+  }
+
+  /**
+   * Toggles background music mute state and notifies audio subscribers.
+   */
+  toggleBgm() {
+    this.bgmMuted = !this.bgmMuted;
+    this.bus?.emit(EVENTS.BGM_TOGGLE, { muted: this.bgmMuted });
+    this._emitStateChanged();
+    this._emitUiSfx('click');
+  }
+
+  /**
+   * Returns a cloned snapshot of combat-relevant player stats, multipliers, and loadout.
+   */
+  getPlayerCombatStats() {
+    const derived = this._getDerivedStats();
+    return {
+      hp: this.hp,
+      maxHp: derived.maxHp,
+      moveSpeed: derived.moveSpeed,
+      damageMultiplier: derived.damageMultiplier,
+      cooldownMultiplier: derived.cooldownMultiplier,
+      knockbackMultiplier: derived.knockbackMultiplier,
+      clearancePulseStacks: this.buffs.clearance_shockwave || 0,
+      weapons: this.weapons.map((weapon) => ({ ...weapon })),
+      buffs: { ...this.buffs },
+      floorId: this.floorId,
+      floorNumber: this.floorNumber,
+    };
+  }
+
+  /**
+   * Returns a deep-cloned plain object snapshot of the full run state.
+   */
+  getSnapshot() {
+    const derived = this._getDerivedStats();
+    return {
+      phase: this.phase,
+      runNumber: this.runNumber,
+      floorId: this.floorId,
+      floorNumber: this.floorNumber,
+      floorName: this.floorName,
+      floorBadge: derived.floorBadge,
+      floorsVisited: [...this.floorsVisited],
+      credits: this.credits,
+      totalCreditsEarned: this.totalCreditsEarned,
+      xp: this.xp,
+      totalXpEarned: this.totalXpEarned,
+      level: this.level,
+      xpToNext: this.xpToNext,
+      hp: this.hp,
+      maxHp: derived.maxHp,
+      moveSpeed: derived.moveSpeed,
+      damageMultiplier: derived.damageMultiplier,
+      cooldownMultiplier: derived.cooldownMultiplier,
+      knockbackMultiplier: derived.knockbackMultiplier,
+      weapons: this.weapons.map((weapon) => ({ ...weapon })),
+      buffs: { ...this.buffs },
+      combatTimeElapsed: this.combatTimeElapsed,
+      nextMilestoneSec: this.nextMilestoneSec,
+      kills: this.kills,
+      enemiesDefeated: this.kills,
+      bossKills: this.bossKills,
+      activeBoss: this.activeBoss ? cloneValue(this.activeBoss) : null,
+      activePortal: this.activePortal ? cloneValue(this.activePortal) : null,
+      draft: this.draft ? cloneValue(this.draft) : null,
+      pendingDraftsCount: this.pendingDrafts.length,
+      pendingDrafts: cloneValue(this.pendingDrafts),
+      currentLayoutMeta: this.currentLayoutMeta
+        ? cloneValue(this.currentLayoutMeta)
+        : null,
+      lastLayoutSignature: this.lastLayoutSignature,
+      lastLayoutArchetype: this.lastLayoutArchetype,
+      sfxMuted: this.sfxMuted,
+      bgmMuted: this.bgmMuted,
+    };
+  }
+
+  /**
+   * Unbinds all EventBus listeners registered by this state machine.
+   */
+  destroy() {
+    for (const unsub of this._unsubs) {
+      unsub();
+    }
+    this._unsubs = [];
+  }
+}
