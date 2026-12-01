@@ -155,12 +155,13 @@ export const SHOP_PRICES = {
 export const MAX_WEAPONS = 4;
 
 export const INTRO_CONFIG = {
-  shoppingDurationMs: 2200,
-  flickerDurationMs: 1400,
-  darkPauseDurationMs: 1200,
-  flashlightClickMs: 600,
-  totalDurationMs: 5400,
-  darknessCombatAlpha: 0.89,
+  shoppingDurationMs: 2500,
+  flickerDurationMs: 1600,
+  darkPauseDurationMs: 1400,
+  flashlightSweepMs: 1500,
+  flashlightClickMs: 800,
+  totalDurationMs: 7800,
+  darknessCombatAlpha: 0.93,
 };
 
 export const WEAPON_SPRITES = {

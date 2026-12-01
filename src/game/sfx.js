@@ -37,6 +37,7 @@ export class SfxManager {
   constructor(muted = false, volume = AUDIO_DEFAULTS.sfxVolume) {
     this.muted = Boolean(muted);
     this.volume = Math.max(0, Math.min(1, Number(volume) || AUDIO_DEFAULTS.sfxVolume));
+    this.eerieLevel = 0;
     this.scene = null;
     this.sound = null;
     this.ambientWanted = false;
@@ -355,6 +356,157 @@ export class SfxManager {
       pan: 0,
       rate: 1.08,
     });
+  }
+
+  /**
+   * Mechanical time-card punch + low metallic security shutter thrum when clocking in.
+   */
+  playClockIn() {
+    const synth = this._prepareSynth();
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      // Punch-clock mechanical ka-chunk
+      const clack = ctx.createOscillator();
+      const clackGain = ctx.createGain();
+      clack.type = 'square';
+      clack.frequency.setValueAtTime(340, now);
+      clack.frequency.exponentialRampToValueAtTime(92, now + 0.055);
+      clackGain.gain.setValueAtTime(0.26, now);
+      clackGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+      clack.connect(clackGain);
+      clackGain.connect(dest);
+      clack.start(now);
+      clack.stop(now + 0.07);
+
+      // Bright register chime confirmation
+      const ding = ctx.createOscillator();
+      const dingGain = ctx.createGain();
+      ding.type = 'triangle';
+      ding.frequency.setValueAtTime(1174.66, now + 0.045);
+      dingGain.gain.setValueAtTime(0.0001, now + 0.045);
+      dingGain.gain.linearRampToValueAtTime(0.18, now + 0.055);
+      dingGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      ding.connect(dingGain);
+      dingGain.connect(dest);
+      ding.start(now + 0.045);
+      ding.stop(now + 0.36);
+
+      // Subtle low cinematic transition swell
+      const swell = ctx.createOscillator();
+      const swellFilter = ctx.createBiquadFilter();
+      const swellGain = ctx.createGain();
+      swell.type = 'sawtooth';
+      swell.frequency.setValueAtTime(72, now + 0.06);
+      swell.frequency.exponentialRampToValueAtTime(48, now + 0.42);
+      swellFilter.type = 'lowpass';
+      swellFilter.frequency.setValueAtTime(260, now + 0.06);
+      swellGain.gain.setValueAtTime(0.0001, now + 0.06);
+      swellGain.gain.linearRampToValueAtTime(0.14, now + 0.14);
+      swellGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.44);
+      swell.connect(swellFilter);
+      swellFilter.connect(swellGain);
+      swellGain.connect(dest);
+      swell.start(now + 0.06);
+      swell.stop(now + 0.46);
+    } catch {
+      // Ignore Web Audio errors under headless environments
+    }
+  }
+
+  /**
+   * Short overhead fluorescent ballast buzz + electrical spark pop during outage flicker.
+   */
+  playFluorescentPop(panX = DEFAULT_LISTENER_X, listenerX = DEFAULT_LISTENER_X) {
+    const synth = this._prepareSynth(panX, listenerX);
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const buzz = ctx.createOscillator();
+      const buzzGain = ctx.createGain();
+      buzz.type = 'sawtooth';
+      buzz.frequency.setValueAtTime(120 * this.randomRate(0.95, 1.06), now);
+      buzzGain.gain.setValueAtTime(0.16, now);
+      buzzGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+      buzz.connect(buzzGain);
+      buzzGain.connect(dest);
+      buzz.start(now);
+      buzz.stop(now + 0.15);
+
+      const sparkBuf = this._createNoiseBuffer(ctx, 0.08, true);
+      if (sparkBuf) {
+        const spark = ctx.createBufferSource();
+        spark.buffer = sparkBuf;
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.setValueAtTime(2900, now);
+        const sg = ctx.createGain();
+        sg.gain.setValueAtTime(0.24, now);
+        sg.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+        spark.connect(hp);
+        hp.connect(sg);
+        sg.connect(dest);
+        spark.start(now);
+        spark.stop(now + 0.08);
+      }
+    } catch {
+      // Ignore Web Audio errors under headless environments
+    }
+  }
+
+  /**
+   * Eerie stereo-panned metallic tin clatter & hissing movement in the dark aisles.
+   */
+  playIntroRustle(panX = DEFAULT_LISTENER_X, listenerX = DEFAULT_LISTENER_X) {
+    const synth = this._prepareSynth(panX, listenerX);
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      // Metallic rolling tin pings
+      for (const [offset, freq] of [
+        [0, 1460],
+        [0.09, 1890],
+        [0.19, 1320],
+      ]) {
+        const t = now + offset;
+        const ping = ctx.createOscillator();
+        const pg = ctx.createGain();
+        ping.type = 'triangle';
+        ping.frequency.setValueAtTime(freq * this.randomRate(0.9, 1.12), t);
+        ping.frequency.exponentialRampToValueAtTime(freq * 0.72, t + 0.09);
+        pg.gain.setValueAtTime(0.13, t);
+        pg.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
+        ping.connect(pg);
+        pg.connect(dest);
+        ping.start(t);
+        ping.stop(t + 0.11);
+      }
+
+      // Soft eerie drag/hiss noise
+      const buf = this._createNoiseBuffer(ctx, 0.28, false);
+      if (buf) {
+        const noise = ctx.createBufferSource();
+        noise.buffer = buf;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1600, now);
+        bp.Q.setValueAtTime(2.6, now);
+        const ng = ctx.createGain();
+        ng.gain.setValueAtTime(0.0001, now);
+        ng.gain.linearRampToValueAtTime(0.11, now + 0.07);
+        ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.27);
+        noise.connect(bp);
+        bp.connect(ng);
+        ng.connect(dest);
+        noise.start(now);
+        noise.stop(now + 0.28);
+      }
+    } catch {
+      // Ignore Web Audio errors under headless environments
+    }
   }
 
   /**
@@ -693,6 +845,10 @@ export class SfxManager {
   }
 
   playUi(kind = 'click') {
+    if (kind === 'clock_in') {
+      this.playClockIn();
+      return;
+    }
     const key = UI_KEY_MAP[kind] || 'ui_click';
     this._playSound(key, {
       volume: 0.48,
@@ -702,10 +858,260 @@ export class SfxManager {
   }
 
   /**
+   * Plays a crisp 2-tone supermarket PA intercom chime whenever a notification toast appears.
+   * @param {'info'|'warning'|'danger'|string} [tone='info']
+   */
+  playNotification(tone = 'info') {
+    const synth = this._prepareSynth(DEFAULT_LISTENER_X, DEFAULT_LISTENER_X);
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const isDanger = tone === 'danger' || tone === 'crimson';
+      const isWarning = tone === 'warning';
+      const notes = isDanger
+        ? [
+            [0, 587.33, 0.14, 0.24, 'triangle'],
+            [0.12, 440.0, 0.24, 0.26, 'triangle'],
+          ]
+        : isWarning
+          ? [
+              [0, 880.0, 0.12, 0.2, 'sine'],
+              [0.11, 698.46, 0.22, 0.22, 'sine'],
+            ]
+          : [
+              [0, 783.99, 0.13, 0.19, 'sine'],
+              [0.12, 659.25, 0.26, 0.21, 'sine'],
+            ];
+
+      for (const [offset, freq, dur, peak, wave] of notes) {
+        const t = now + offset;
+        const osc = ctx.createOscillator();
+        const overtone = ctx.createOscillator();
+        const overGain = ctx.createGain();
+        const gain = ctx.createGain();
+
+        osc.type = wave;
+        osc.frequency.setValueAtTime(freq, t);
+
+        overtone.type = 'sine';
+        overtone.frequency.setValueAtTime(freq * 2, t);
+        overGain.gain.setValueAtTime(0.16, t);
+        overGain.gain.exponentialRampToValueAtTime(0.001, t + Math.min(0.08, dur));
+
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(peak, t + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+        osc.connect(gain);
+        overtone.connect(overGain);
+        overGain.connect(gain);
+        gain.connect(dest);
+
+        osc.start(t);
+        overtone.start(t);
+        osc.stop(t + dur + 0.02);
+        overtone.stop(t + Math.min(0.1, dur + 0.01));
+      }
+    } catch {
+      // Ignore Web Audio errors under headless environments
+    }
+  }
+
+  /**
    * Backward-compatible alias for shop purchase SFX.
    */
   playBuy() {
     this.playUi('buy');
+  }
+
+  /**
+   * Metallic latch snap + ascending golden loot chime when opening a Supply Chest.
+   */
+  playChestOpen(isJackpot = false) {
+    const synth = this._prepareSynth();
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const latch = ctx.createOscillator();
+      const lg = ctx.createGain();
+      latch.type = 'square';
+      latch.frequency.setValueAtTime(240, now);
+      latch.frequency.exponentialRampToValueAtTime(95, now + 0.055);
+      lg.gain.setValueAtTime(0.22, now);
+      lg.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+      latch.connect(lg);
+      lg.connect(dest);
+      latch.start(now);
+      latch.stop(now + 0.07);
+
+      const notes = isJackpot
+        ? [523.25, 659.25, 783.99, 1046.5, 1318.5]
+        : [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((freq, i) => {
+        const t = now + 0.05 + i * 0.055;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.2, t + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.26);
+      });
+    } catch {
+      // Ignore Web Audio errors
+    }
+  }
+
+  /**
+   * Unsettling Backrooms time-warp rewind SFX when 06:00 AM distorts back to 12:00 AM.
+   */
+  playTimeDistortion() {
+    const synth = this._prepareSynth();
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      // Warped opening bell that bends down into dissonance
+      const bell = ctx.createOscillator();
+      const bell2 = ctx.createOscillator();
+      const bellGain = ctx.createGain();
+      bell.type = 'sine';
+      bell2.type = 'triangle';
+      bell.frequency.setValueAtTime(880, now);
+      bell.frequency.exponentialRampToValueAtTime(215, now + 1.35);
+      bell2.frequency.setValueAtTime(1318.5, now);
+      bell2.frequency.exponentialRampToValueAtTime(196, now + 1.35);
+      bellGain.gain.setValueAtTime(0.0001, now);
+      bellGain.gain.linearRampToValueAtTime(0.24, now + 0.03);
+      bellGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.5);
+      bell.connect(bellGain);
+      bell2.connect(bellGain);
+      bellGain.connect(dest);
+      bell.start(now);
+      bell2.start(now);
+      bell.stop(now + 1.55);
+      bell2.stop(now + 1.55);
+
+      // Tape-rewind static scrub burst
+      const noiseBuf = this._createNoiseBuffer(ctx, 1.2, true);
+      if (noiseBuf) {
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuf;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(600, now + 0.2);
+        bp.frequency.exponentialRampToValueAtTime(3400, now + 0.95);
+        bp.frequency.exponentialRampToValueAtTime(260, now + 1.35);
+        bp.Q.setValueAtTime(2.4, now + 0.2);
+        const ng = ctx.createGain();
+        ng.gain.setValueAtTime(0.0001, now + 0.2);
+        ng.gain.linearRampToValueAtTime(0.26, now + 0.72);
+        ng.gain.exponentialRampToValueAtTime(0.0001, now + 1.4);
+        src.connect(bp);
+        bp.connect(ng);
+        ng.connect(dest);
+        src.start(now + 0.2);
+        src.stop(now + 1.42);
+      }
+
+      // Deep sub-bass midnight slam
+      const slam = ctx.createOscillator();
+      const sg = ctx.createGain();
+      slam.type = 'sawtooth';
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(190, now + 1.15);
+      slam.frequency.setValueAtTime(86, now + 1.15);
+      slam.frequency.exponentialRampToValueAtTime(34, now + 1.9);
+      sg.gain.setValueAtTime(0.0001, now + 1.15);
+      sg.gain.linearRampToValueAtTime(0.32, now + 1.19);
+      sg.gain.exponentialRampToValueAtTime(0.0001, now + 1.95);
+      slam.connect(lp);
+      lp.connect(sg);
+      sg.connect(dest);
+      slam.start(now + 1.15);
+      slam.stop(now + 2.0);
+    } catch {
+      // Ignore
+    }
+  }
+
+  /**
+   * Stereo-panned liminal Backrooms supermarket ambient noise (distant groan, tube whine, or hollow creak).
+   */
+  playEerieAmbience(eerieLevel = 1, panX = DEFAULT_LISTENER_X, listenerX = DEFAULT_LISTENER_X) {
+    const synth = this._prepareSynth(panX, listenerX);
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const intensity = Math.min(1, 0.4 + eerieLevel * 0.18);
+      const roll = Math.random();
+      if (roll < 0.5) {
+        // Distant hollow metal aisle groan
+        const osc = ctx.createOscillator();
+        const filt = ctx.createBiquadFilter();
+        const g = ctx.createGain();
+        osc.type = 'sawtooth';
+        const baseF = 68 + Math.random() * 34;
+        osc.frequency.setValueAtTime(baseF, now);
+        osc.frequency.linearRampToValueAtTime(baseF * 0.78, now + 0.85);
+        filt.type = 'bandpass';
+        filt.frequency.setValueAtTime(280 + eerieLevel * 45, now);
+        filt.Q.setValueAtTime(4.5, now);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.11 * intensity, now + 0.25);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.9);
+        osc.connect(filt);
+        filt.connect(g);
+        g.connect(dest);
+        osc.start(now);
+        osc.stop(now + 0.94);
+      } else {
+        // Eerie high fluorescent tube whine / distant PA feedback ghost
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        const f = 1480 + Math.random() * 720;
+        osc.frequency.setValueAtTime(f, now);
+        osc.frequency.linearRampToValueAtTime(f * 0.94, now + 0.55);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(0.055 * intensity, now + 0.16);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.6);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(now);
+        osc.stop(now + 0.64);
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  /**
+   * Scales the liminal Backrooms fluorescent ballast hum & sub-drone by eerie level [0..4].
+   */
+  setEerieLevel(level = 0) {
+    this.eerieLevel = Math.max(0, Math.min(4, Number(level) || 0));
+    const nodes = this._ambientNodes;
+    if (!nodes || !nodes.ctx) return;
+    try {
+      const now = nodes.ctx.currentTime;
+      const lvl = this.eerieLevel;
+      const targetGain = this.muted ? 0 : AMBIENT_GAIN * (1 + lvl * 0.42) * this.volume;
+      nodes.masterGain?.gain?.setTargetAtTime(targetGain, now, 0.18);
+      nodes.filter?.frequency?.setTargetAtTime(240 + lvl * 135, now, 0.2);
+      nodes.oscDetuneGain?.gain?.setTargetAtTime(lvl * 0.16, now, 0.2);
+      nodes.oscSubGain?.gain?.setTargetAtTime(lvl >= 1 ? 0.14 + lvl * 0.1 : 0.0001, now, 0.25);
+    } catch {
+      // Ignore
+    }
   }
 
   /**
@@ -750,9 +1156,15 @@ export class SfxManager {
 
       const osc60 = ctx.createOscillator();
       const osc120 = ctx.createOscillator();
+      const oscDetune = ctx.createOscillator();
+      const oscSub = ctx.createOscillator();
       const osc120Gain = ctx.createGain();
+      const oscDetuneGain = ctx.createGain();
+      const oscSubGain = ctx.createGain();
       const filter = ctx.createBiquadFilter();
       const masterGain = ctx.createGain();
+
+      const lvl = this.eerieLevel || 0;
 
       osc60.type = 'sine';
       osc60.frequency.setValueAtTime(60, ctx.currentTime);
@@ -761,12 +1173,25 @@ export class SfxManager {
       osc120.frequency.setValueAtTime(120, ctx.currentTime);
       osc120Gain.gain.setValueAtTime(0.45, ctx.currentTime);
 
+      // Slight detuned fluorescent ballast buzz (Backrooms hum beating)
+      oscDetune.type = 'sawtooth';
+      oscDetune.frequency.setValueAtTime(121.6, ctx.currentTime);
+      oscDetuneGain.gain.setValueAtTime(lvl * 0.16, ctx.currentTime);
+
+      // Deep liminal sub-room drone that creeps in at higher eerie levels
+      oscSub.type = 'sine';
+      oscSub.frequency.setValueAtTime(41.5, ctx.currentTime);
+      oscSubGain.gain.setValueAtTime(lvl >= 1 ? 0.14 + lvl * 0.1 : 0.0001, ctx.currentTime);
+
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(240, ctx.currentTime);
-      filter.Q.setValueAtTime(1.1, ctx.currentTime);
+      filter.frequency.setValueAtTime(240 + lvl * 135, ctx.currentTime);
+      filter.Q.setValueAtTime(1.3, ctx.currentTime);
 
       masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
-      masterGain.gain.linearRampToValueAtTime(AMBIENT_GAIN * this.volume, ctx.currentTime + 0.18);
+      masterGain.gain.linearRampToValueAtTime(
+        AMBIENT_GAIN * (1 + lvl * 0.42) * this.volume,
+        ctx.currentTime + 0.18
+      );
 
       const destination =
         this.sound?.masterMuteNode ||
@@ -776,13 +1201,30 @@ export class SfxManager {
       osc60.connect(filter);
       osc120.connect(osc120Gain);
       osc120Gain.connect(filter);
+      oscDetune.connect(oscDetuneGain);
+      oscDetuneGain.connect(filter);
+      oscSub.connect(oscSubGain);
+      oscSubGain.connect(filter);
       filter.connect(masterGain);
       masterGain.connect(destination);
 
       osc60.start();
       osc120.start();
+      oscDetune.start();
+      oscSub.start();
 
-      this._ambientNodes = { ctx, osc60, osc120, osc120Gain, filter, masterGain };
+      this._ambientNodes = {
+        ctx,
+        osc60,
+        osc120,
+        oscDetune,
+        oscSub,
+        osc120Gain,
+        oscDetuneGain,
+        oscSubGain,
+        filter,
+        masterGain,
+      };
     } catch {
       this._ambientNodes = null;
     }
@@ -798,9 +1240,15 @@ export class SfxManager {
       nodes.masterGain?.gain?.setValueAtTime?.(0, now);
       nodes.osc60?.stop?.();
       nodes.osc120?.stop?.();
+      nodes.oscDetune?.stop?.();
+      nodes.oscSub?.stop?.();
       nodes.osc60?.disconnect?.();
       nodes.osc120?.disconnect?.();
+      nodes.oscDetune?.disconnect?.();
+      nodes.oscSub?.disconnect?.();
       nodes.osc120Gain?.disconnect?.();
+      nodes.oscDetuneGain?.disconnect?.();
+      nodes.oscSubGain?.disconnect?.();
       nodes.filter?.disconnect?.();
       nodes.masterGain?.disconnect?.();
     } catch {

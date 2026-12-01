@@ -21,6 +21,9 @@ export class BgmManager {
     this._volume = this._clampVolume(volume);
     this._ducked = false;
     this._mode = 'off';
+    this._eerieLevel = 0;
+    this._wobbleTimerId = null;
+    this._wobblePhase = 0;
     this._scene = null;
     this._sound = null;
     this._ctx = null;
@@ -211,6 +214,58 @@ export class BgmManager {
   }
 
   /**
+   * Sets the liminal Backrooms eerie level [0..4]: progressively slows, detunes,
+   * and introduces eerie tape-wobble (wow & flutter) to combat/boss/menu music.
+   * @param {number} level
+   */
+  setEerieLevel(level = 0) {
+    const clamped = Math.max(0, Math.min(4, Number(level) || 0));
+    if (this._eerieLevel === clamped) return;
+    this._eerieLevel = clamped;
+    this._applyEerieToActiveTrack();
+    this._syncWobbleLoop();
+  }
+
+  _getEerieTuning() {
+    if (this._mode === 'menu' || this._mode === 'shopping') {
+      return { rate: 1, detune: 0, wobbleCents: 0 };
+    }
+    const lvl = this._eerieLevel;
+    if (lvl <= 0) return { rate: 1.0, detune: 0, wobbleCents: 0 };
+    if (lvl === 1) return { rate: 0.965, detune: -35, wobbleCents: 10 };
+    if (lvl === 2) return { rate: 0.92, detune: -85, wobbleCents: 22 };
+    if (lvl === 3) return { rate: 0.865, detune: -155, wobbleCents: 38 };
+    return { rate: 0.81, detune: -230, wobbleCents: 54 };
+  }
+
+  _applyEerieToActiveTrack() {
+    if (this._outageTimerId !== null) return;
+    const track = this._activeKey ? this._tracks.get(this._activeKey) : null;
+    if (!track) return;
+    const { rate, detune, wobbleCents } = this._getEerieTuning();
+    const wobble = wobbleCents > 0 ? Math.sin(this._wobblePhase) * wobbleCents : 0;
+    try {
+      track.setRate?.(rate);
+      track.setDetune?.(detune + wobble);
+    } catch {
+      // Ignore
+    }
+  }
+
+  _syncWobbleLoop() {
+    if (this._wobbleTimerId !== null) {
+      clearInterval(this._wobbleTimerId);
+      this._wobbleTimerId = null;
+    }
+    if (this._destroyed || this._eerieLevel <= 0) return;
+    this._wobbleTimerId = setInterval(() => {
+      if (this._destroyed || this._muted || this._outageTimerId !== null) return;
+      this._wobblePhase += 0.22 + this._eerieLevel * 0.06;
+      this._applyEerieToActiveTrack();
+    }, 120);
+  }
+
+  /**
    * Dramatically slows and pitches down active shopping muzak like a dying tape
    * deck over ~650ms during the opening supermarket blackout.
    */
@@ -353,8 +408,9 @@ export class BgmManager {
     const vol = this._effectiveVolume();
 
     try {
-      track.setRate?.(1);
-      track.setDetune?.(0);
+      const { rate, detune } = this._getEerieTuning();
+      track.setRate?.(rate);
+      track.setDetune?.(detune);
       track.setLoop?.(true);
       track.setVolume?.(vol);
 
@@ -453,5 +509,9 @@ export class BgmManager {
   _clearTimers() {
     this._clearOutageTimer();
     this._clearFadeTimer();
+    if (this._wobbleTimerId !== null) {
+      clearInterval(this._wobbleTimerId);
+      this._wobbleTimerId = null;
+    }
   }
 }

@@ -1255,6 +1255,90 @@ export class RunState {
   }
 
   /**
+   * Grants loot from a supermarket Supply Chest drop (credits, healing, XP, or a bonus free draft).
+   */
+  collectChest({ credits = 0, heal = 0, xp = 0, openDraft = false, title = 'SUPPLY CHEST JACKPOT' } = {}) {
+    if (this.phase !== 'combat') return false;
+    const addCredits = Math.max(0, Math.round(Number(credits) || 0));
+    const addHeal = Math.max(0, Math.round(Number(heal) || 0));
+    const addXp = Math.max(0, Math.round(Number(xp) || 0));
+
+    if (addCredits > 0) {
+      this.credits += addCredits;
+      this.totalCreditsEarned += addCredits;
+    }
+    if (addHeal > 0 && this.hp > 0) {
+      const { maxHp } = this._getDerivedStats();
+      this.hp = Math.min(maxHp, this.hp + addHeal);
+    }
+
+    this._emitPlayerStatsUpdated();
+
+    let draftOpened = false;
+    if (openDraft) {
+      draftOpened = this._enqueueOrOpenDraft({
+        source: 'boss_jackpot',
+        title,
+      });
+    }
+    if (addXp > 0) {
+      if (this._awardXpAndCheckLevelUps(addXp)) {
+        draftOpened = true;
+      }
+    }
+
+    if (!draftOpened) {
+      this._emitStateChanged();
+    }
+    return true;
+  }
+
+  /**
+   * Debug helper: sets player HP to a ratio of maxHp (e.g. 0.2 for low-HP vignette testing, 1.0 for full heal).
+   */
+  debugSetHpRatio(ratio = 1) {
+    if (this.phase !== 'combat' && this.phase !== 'draft' && this.phase !== 'paused') {
+      return false;
+    }
+    const { maxHp } = this._getDerivedStats();
+    const clamped = Math.max(0.05, Math.min(1, Number(ratio) || 1));
+    this.hp = Math.max(1, Math.round(maxHp * clamped));
+    this._emitPlayerStatsUpdated();
+    this._emitStateChanged();
+    return true;
+  }
+
+  /**
+   * Debug helper: adds credits immediately during an active run.
+   */
+  debugAddCredits(amount = 100) {
+    const add = Math.max(0, Math.round(Number(amount) || 0));
+    if (add <= 0) return false;
+    this.credits += add;
+    this.totalCreditsEarned += add;
+    this._emitStateChanged();
+    this._emitUiSfx('buy');
+    return true;
+  }
+
+  /**
+   * Debug helper: adds permanent Shift Stamps to the wallet.
+   */
+  debugAddStamps(amount = 50) {
+    const add = Math.max(0, Math.round(Number(amount) || 0));
+    if (add <= 0) return false;
+    this.stamps += add;
+    this._saveMetaProfile();
+    this.bus?.emit(EVENTS.META_UPDATED, {
+      stamps: this.stamps,
+      metaUpgrades: { ...this.metaUpgrades },
+    });
+    this._emitStateChanged();
+    this._emitUiSfx('upgrade');
+    return true;
+  }
+
+  /**
    * Purchases the next rank of a permanent Night-Shift Upgrade using Shift Stamps.
    */
   buyMetaUpgrade(upgradeId) {
