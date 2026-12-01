@@ -15,12 +15,14 @@ export class DebugSidebar {
     this.bus = bus;
     this.getScene = getScene;
 
-    this._open = true;
+    this._open =
+      typeof window !== 'undefined' &&
+      /(?:[?&])debug=(?:1|true)(?:&|$)/i.test(window.location?.search || '');
     this._eerieLevel = 0;
     this._timeLoopCount = 0;
 
     this.el = document.createElement('div');
-    this.el.className = 'dbg-sidebar is-open';
+    this.el.className = this._open ? 'dbg-sidebar is-open' : 'dbg-sidebar';
     this.el.dataset.screen = 'debug-sidebar';
     this._buildDom();
 
@@ -40,7 +42,9 @@ export class DebugSidebar {
     };
 
     this.el.addEventListener('click', this._onClick);
-    window.addEventListener('keydown', this._onKeyDown);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this._onKeyDown);
+    }
 
     this._unsubs = [
       this.bus.on(EVENTS.STATE_CHANGED, () => this._syncTelemetry()),
@@ -75,7 +79,7 @@ export class DebugSidebar {
         title="Toggle Debug Sidebar [F9 or \`]"
       >
         <span class="dbg-toggle-dot" aria-hidden="true"></span>
-        <span data-dbg-toggle-label>DBG ›</span>
+        <span data-dbg-toggle-label>${this._open ? 'DBG ›' : '‹ DBG'}</span>
       </button>
 
       <div class="dbg-panel" aria-label="Debug Showcase Panel">
@@ -103,6 +107,8 @@ export class DebugSidebar {
               <button type="button" class="dbg-btn dbg-btn--danger dbg-btn--full" data-dbg-action="time-distortion">⏱ 06:00 AM → 12:00 AM Distortion</button>
               <button type="button" class="dbg-btn" data-dbg-action="ballast-surge">⚡ Ballast Sparks</button>
               <button type="button" class="dbg-btn" data-dbg-action="flashlight-flicker">🔦 Beam Flicker</button>
+              <button type="button" class="dbg-btn dbg-btn--accent" data-dbg-action="dash-flare">⚡ Flash Dash [SPACE]</button>
+              <button type="button" class="dbg-btn" data-dbg-action="toggle-touch-preview">📱 Toggle Touch UI</button>
               <button type="button" class="dbg-btn dbg-btn--danger" data-dbg-action="low-hp">🩸 Low HP (20%)</button>
               <button type="button" class="dbg-btn dbg-btn--green" data-dbg-action="full-heal">💚 Full Heal</button>
               <button type="button" class="dbg-btn dbg-btn--full" data-dbg-action="test-toast">🔔 PA Intercom Toast + SFX</button>
@@ -130,6 +136,9 @@ export class DebugSidebar {
               <button type="button" class="dbg-btn" data-dbg-action="spawn-behind" data-enemy="expired_can">🥫 Can (Behind)</button>
               <button type="button" class="dbg-btn" data-dbg-action="spawn-behind" data-enemy="spoiled_soda">🥤 Soda (Behind)</button>
               <button type="button" class="dbg-btn" data-dbg-action="spawn-behind" data-enemy="frozen_meal">🧊 Frozen Meal</button>
+              <button type="button" class="dbg-btn" data-dbg-action="spawn-behind" data-enemy="weeping_mannequin">👁 Mannequin (Behind)</button>
+              <button type="button" class="dbg-btn" data-dbg-action="spawn-behind" data-enemy="spill_spitter">🧪 Spitter (Behind)</button>
+              <button type="button" class="dbg-btn" data-dbg-action="spawn-floor-mob">❄ Floor Mob</button>
               <button type="button" class="dbg-btn dbg-btn--danger" data-dbg-action="spawn-boss">👹 Mini-Boss</button>
               <button type="button" class="dbg-btn" data-dbg-action="spawn-portal">🌀 Spawn Portal</button>
               <button type="button" class="dbg-btn" data-dbg-action="next-floor">🪜 Next Floor</button>
@@ -231,6 +240,10 @@ export class DebugSidebar {
       scene?.debugTriggerBallastSurge?.();
     } else if (action === 'flashlight-flicker') {
       scene?.debugTriggerFlashlightFlicker?.();
+    } else if (action === 'dash-flare') {
+      scene?.triggerDashFlare?.();
+    } else if (action === 'toggle-touch-preview') {
+      this.bus.emit('ui:touch_preview_toggle');
     } else if (action === 'low-hp') {
       this.runState.debugSetHpRatio(0.2);
     } else if (action === 'full-heal') {
@@ -249,6 +262,17 @@ export class DebugSidebar {
       this.runState.triggerDebugDraft('level_up');
     } else if (action === 'spawn-behind') {
       scene?.debugSpawnBehindPlayer?.(dataset.enemy || 'expired_can');
+    } else if (action === 'spawn-floor-mob') {
+      const floorId = this.runState.getSnapshot().floorId;
+      const mobId =
+        floorId === 'cold_storage'
+          ? 'frost_crawler'
+          : floorId === 'stockroom'
+            ? 'pallet_hauler'
+            : floorId === 'deli_bakery'
+              ? 'grease_fiend'
+              : 'weeping_mannequin';
+      scene?.debugSpawnBehindPlayer?.(mobId);
     } else if (action === 'spawn-boss') {
       scene?.debugSpawnBoss?.('boss_pallet_golem');
     } else if (action === 'spawn-portal') {
@@ -288,7 +312,9 @@ export class DebugSidebar {
     }
     this._unsubs = [];
     this.el.removeEventListener('click', this._onClick);
-    window.removeEventListener('keydown', this._onKeyDown);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this._onKeyDown);
+    }
     this.el.remove();
   }
 }

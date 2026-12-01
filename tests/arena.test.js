@@ -20,6 +20,7 @@ const mockedPhaserState = vi.hoisted(() => {
     beginPath() { return this; }
     moveTo() { return this; }
     lineTo() { return this; }
+    lineBetween() { return this; }
     arc() { return this; }
     strokePath() { return this; }
     generateTexture() { return this; }
@@ -299,7 +300,7 @@ vi.mock('phaser', () => ({
     Input: { Keyboard: { KeyCodes: { UP: 38, DOWN: 40, LEFT: 37, RIGHT: 39, W: 87, A: 65, S: 83, D: 68 } } },
     Math: {
       DegToRad: (d) => (d * Math.PI) / 180,
-      Angle: { Wrap: (a) => a },
+      Angle: { Wrap: (a) => a, RotateTo: (_cur, target) => target },
     },
     Scene: mockedPhaserState.MockScene,
     Game: mockedPhaserState.MockGame,
@@ -325,6 +326,10 @@ import {
   validateLayout,
 } from '../src/game/layoutGenerator.js';
 import { SfxManager } from '../src/game/sfx.js';
+import {
+  hasRaycastLineOfSight,
+  isPointIlluminatedByCone,
+} from '../src/game/raycastLight.js';
 import { ensureTextures } from '../src/game/textures.js';
 import { EVENTS, EventBus } from '../src/state/events.js';
 
@@ -450,13 +455,14 @@ describe('createRng & legacy layoutGenerator compatibility', () => {
     const t110 = getDifficultyParams(110);
     const t200 = getDifficultyParams(200);
 
-    expect(t0.spawnIntervalMs).toBe(2100);
+    expect(t0.spawnIntervalMs).toBe(1750);
     expect(t18.weights.spoiled_soda).toBeGreaterThan(0);
     expect(t42.weights.frozen_meal).toBeGreaterThan(0);
-    expect(t78.maxActive).toBe(28);
-    expect(t110.hpScale).toBeLessThanOrEqual(1.3);
-    expect(t200.hpScale).toBeGreaterThan(1.3);
-    expect(t200.maxActive).toBeGreaterThanOrEqual(29);
+    expect(t78.maxActive).toBe(32);
+    expect(t110.hpScale).toBeGreaterThan(1.26);
+    expect(t110.hpScale).toBeLessThanOrEqual(1.6);
+    expect(t200.hpScale).toBeGreaterThan(t110.hpScale);
+    expect(t200.maxActive).toBeGreaterThanOrEqual(32);
   });
 });
 
@@ -559,6 +565,7 @@ describe('ensureTextures', () => {
             strokeCircle: () => g,
             fillEllipse: () => g,
             fillTriangle: () => g,
+            lineBetween: () => g,
             generateTexture: (key, w, h) => {
               created.set(key, { w, h });
               floorFillColors.set(key, usedColors);
@@ -645,11 +652,11 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     expect(handle.getScene()).toBeInstanceOf(ArenaScene);
   });
 
-  it('preloads 26 audio files & 20 sprites from disk and starts infinite combat immediately on START_NEW_RUN', () => {
+  it('preloads 29 audio files & 23 sprites from disk and transitions from intro cutscene into infinite combat', () => {
     const { bus, scene } = bootScene();
 
-    expect(scene._loadedAudio).toHaveLength(26);
-    expect(scene._loadedImages).toHaveLength(20);
+    expect(scene._loadedAudio).toHaveLength(29);
+    expect(scene._loadedImages).toHaveLength(23);
 
     const publicDir = path.join(process.cwd(), 'public');
     for (const item of [...scene._loadedAudio, ...scene._loadedImages]) {
@@ -666,11 +673,15 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     expect(titleSnap.cameraZoom).toBe(0.92);
     expect(titleSnap.combatActive).toBe(false);
 
-    // START_NEW_RUN begins infinite combat immediately
+    // START_NEW_RUN enters opening blackout intro cutscene, then INTRO_SKIP_REQUESTED enters combat
     const layoutEvents = [];
     bus.on(EVENTS.LAYOUT_GENERATED, (p) => layoutEvents.push(p));
 
     bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 10101 });
+    expect(scene.getDebugSnapshot().introActive).toBe(true);
+    expect(scene.getDebugSnapshot().combatActive).toBe(false);
+
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
     const snap = scene.getDebugSnapshot();
     expect(snap.combatActive).toBe(true);
     expect(snap.floorId).toBe('main_market');
@@ -680,8 +691,8 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     expect(snap.player.x).toBe(320);
     expect(snap.player.y).toBe(320);
     expect(snap.cameraZoom).toBe(1.38);
-    expect(snap.audioCount).toBe(26);
-    expect(snap.spriteKeys).toHaveLength(20);
+    expect(snap.audioCount).toBe(29);
+    expect(snap.spriteKeys).toHaveLength(23);
     expect(layoutEvents).toHaveLength(1);
     expect(scene.sound.play).toHaveBeenCalledWith('wave_start', expect.any(Object));
     expect(scene.sfx.ambientWanted).toBe(true);
@@ -691,8 +702,8 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     bus.emit(EVENTS.START_WAVE, {
       waveNumber: 1,
       playerState: {
-        hp: 100,
-        maxHp: 100,
+        hp: 80,
+        maxHp: 80,
         moveSpeed: 215,
         weapons: [
           { id: 'cart', tier: 2, rarity: 'rare' },
@@ -707,6 +718,7 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
   it('streams 3x3 chunks seamlessly across 640px boundaries and recycles distant enemies (> 950px) with zero shelf overlaps', () => {
     const { bus, scene } = bootScene();
     bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 5050 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
 
     const refreshBefore = scene.obstaclesGroup.refresh.mock.calls.length;
 
@@ -748,7 +760,9 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
   it('pauses cleanly in-place during DRAFT_OPENED and resumes on DRAFT_RESOLVED with skill multipliers & Clearance Pulse', () => {
     const { bus, scene } = bootScene();
     bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'pricing_gun', seed: 2026 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
 
+    const starterEnemiesCount = scene.getDebugSnapshot().enemiesCount;
     const can = scene.debugSpawnEnemy('expired_can', 420, 320);
     scene._firePriceTag(0, 12, false);
     const proj = scene.projectiles.getChildren()[0];
@@ -763,7 +777,7 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     expect(scene.physics.world.pause).toHaveBeenCalled();
     expect(proj.body.velocity.x).toBe(0);
     expect(scene.getDebugSnapshot().cameraZoom).toBe(1.38);
-    expect(scene.getDebugSnapshot().enemiesCount).toBe(1);
+    expect(scene.getDebugSnapshot().enemiesCount).toBe(starterEnemiesCount + 1);
 
     scene.update(0, 100);
     expect(scene.combatTimeElapsed).toBe(elapsedBeforeDraft);
@@ -798,6 +812,7 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
   it('spawns milestone Mini-Bosses, executes boss attacks, emits BOSS_UPDATED/BOSS_DEFEATED, and spawns portals', () => {
     const { bus, scene } = bootScene();
     bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 3030 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
 
     const spawned = [];
     const updated = [];
@@ -846,15 +861,16 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
   it('spawns Store Floor Portals at 42s and warps cleanly across floors emitting FLOOR_CHANGED', () => {
     const { bus, scene } = bootScene();
     bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 8888 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
 
     const portalEvents = [];
     const floorEvents = [];
     bus.on(EVENTS.PORTAL_SPAWNED, (e) => portalEvents.push(e));
     bus.on(EVENTS.FLOOR_CHANGED, (e) => floorEvents.push(e));
 
-    // Damage player first so portal arrival heal is observable
+    // Damage player first so portal arrival heal is observable (80 - 30 = 50)
     scene.debugDamagePlayer(30);
-    expect(scene.getDebugSnapshot().player.hp).toBe(70);
+    expect(scene.getDebugSnapshot().player.hp).toBe(50);
 
     // Advance 42s -> Portal spawns targeting cold_storage
     scene.debugAdvanceCombatTime(42);
@@ -882,7 +898,7 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     expect(snap.floorNumber).toBe(2);
     expect(snap.player.x).toBe(320);
     expect(snap.player.y).toBe(320);
-    expect(snap.player.hp).toBe(90);
+    expect(snap.player.hp).toBe(70);
     expect(snap.loadedChunkCount).toBe(9);
     expect(scene.sound.play).toHaveBeenCalledWith('opening_bell', expect.any(Object));
 
@@ -890,5 +906,199 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     expect(scene.debugEnterPortal()).toBe(true);
     expect(scene.getDebugSnapshot().floorId).toBe('stockroom');
     expect(scene.getDebugSnapshot().floorNumber).toBe(3);
+  });
+
+  it('evaluates raycast line-of-sight & flashlight cone illumination across shelf AABBs', () => {
+    const shelves = [{ x: 140, y: 80, width: 40, height: 80 }];
+
+    expect(hasRaycastLineOfSight(60, 120, 120, 120, shelves)).toBe(true);
+    expect(hasRaycastLineOfSight(60, 120, 220, 120, shelves)).toBe(false);
+
+    // Point unobstructed inside cone -> true
+    expect(isPointIlluminatedByCone(60, 120, 0, 0.5, 360, 125, 120, shelves)).toBe(true);
+    // Point occluded behind shelf -> false
+    expect(isPointIlluminatedByCone(60, 120, 0, 0.5, 360, 220, 120, shelves)).toBe(false);
+    // Point behind origin / outside cone angle -> false
+    expect(isPointIlluminatedByCone(60, 120, 0, 0.5, 360, 10, 120, shelves)).toBe(false);
+    // Point beyond maxDist -> false
+    expect(isPointIlluminatedByCone(60, 120, 0, 0.5, 100, 260, 120, [])).toBe(false);
+  });
+
+  it('freezes Weeping Mannequin inside unobstructed flashlight beam and lets it sprint in shadow or behind shelves', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 4242 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+
+    scene.aimAngle = 0;
+    scene.weaponCooldowns.cart = 5000;
+    const px = scene.player.x;
+    const py = scene.player.y;
+
+    // 1. Directly in front (unobstructed inside cone) -> petrifies solid
+    const litMannequin = scene.debugSpawnEnemy('weeping_mannequin', px + 175, py);
+    scene.update(0, 16);
+    expect(litMannequin.isPetrified).toBe(true);
+    expect(litMannequin.body.velocity.x).toBe(0);
+    expect(litMannequin.body.velocity.y).toBe(0);
+
+    // 2. Behind player (in darkness) -> active & chasing
+    const darkMannequin = scene.debugSpawnEnemy('weeping_mannequin', px - 140, py);
+    scene.update(0, 16);
+    expect(darkMannequin.isPetrified).toBe(false);
+    expect(Math.hypot(darkMannequin.body.velocity.x, darkMannequin.body.velocity.y)).toBeGreaterThan(0);
+
+    // 3. Occluded behind a shelf obstacle in front -> not lit, moves!
+    scene._activeObstacles.push({ x: px + 60, y: py - 30, width: 32, height: 60 });
+    litMannequin.setPosition(px + 200, py);
+    scene.update(0, 16);
+    expect(litMannequin.isPetrified).toBe(false);
+  });
+
+  it('spawns Spill Spitter ranged globs & acid puddles plus floor-exclusive enemies', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 5151 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+
+    const px = scene.player.x;
+    const py = scene.player.y;
+    const spitter = scene.debugSpawnEnemy('spill_spitter', px + 210, py);
+    spitter.attackCooldownMs = 0;
+
+    // Enter windup then finish 620ms windup to fire acid glob
+    scene.update(0, 16);
+    expect(spitter.aiState).toBe('windup');
+    for (let i = 0; i < 8; i += 1) {
+      scene.update(0, 100);
+    }
+    expect(scene.enemyProjectiles.getLength()).toBeGreaterThan(0);
+
+    // Advance 1600ms so glob TTL expires and drops acid puddle
+    for (let i = 0; i < 16; i += 1) {
+      scene.update(0, 100);
+    }
+    expect(scene.activeAcidPuddles.length).toBeGreaterThan(0);
+
+    // Verify floor-exclusive enemy spawning & defeat blast (Deli Fryer Imp)
+    const crawler = scene.debugSpawnEnemy('frost_crawler', px + 90, py + 40);
+    const hauler = scene.debugSpawnEnemy('pallet_hauler', px - 90, py - 40);
+    const imp = scene.debugSpawnEnemy('grease_fiend', px + 80, py - 60);
+    expect(crawler.enemyType).toBe('frost_crawler');
+    expect(hauler.enemyType).toBe('pallet_hauler');
+    expect(imp.enemyType).toBe('grease_fiend');
+    expect(scene.getDebugSnapshot().enemyTypesPresent).toEqual(
+      expect.arrayContaining(['frost_crawler', 'pallet_hauler', 'grease_fiend'])
+    );
+    expect(() => scene._damageEnemy(imp, imp.hp + 50)).not.toThrow();
+  });
+
+  it('triggers Emergency Flash Dash + Strobe Flare, blinds nearby foes, petrifies Mannequins, and enforces cooldown', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 6161 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+
+    const flareEvents = [];
+    bus.on(EVENTS.DASH_FLARE_TRIGGERED, (e) => flareEvents.push(e));
+
+    const px = scene.player.x;
+    const py = scene.player.y;
+    scene.aimAngle = 0;
+    const mannequin = scene.debugSpawnEnemy('weeping_mannequin', px - 90, py);
+    const can = scene.debugSpawnEnemy('expired_can', px + 95, py + 15);
+
+    expect(scene.triggerDashFlare()).toBe(true);
+    expect(flareEvents).toHaveLength(1);
+    expect(scene.dashCooldownMs).toBeGreaterThan(0);
+    expect(scene.invulnTimerMs).toBeGreaterThanOrEqual(280);
+    expect(mannequin.isPetrified).toBe(true);
+    expect(mannequin.blindTimerMs).toBeGreaterThan(0);
+    expect(can.blindTimerMs).toBeGreaterThan(0);
+
+    // Rejects re-trigger while on cooldown
+    expect(scene.triggerDashFlare()).toBe(false);
+  });
+
+  it('executes Time Loop Anomaly slow->freeze->disperse->recover, grants invulnerability, and resets boss states', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 7272 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+
+    const distortions = [];
+    bus.on(EVENTS.TIME_DISTORTION, (e) => distortions.push(e));
+
+    const baron = scene.debugSpawnBoss('boss_soda_baron');
+    baron.aiState = 'windup';
+
+    const hpBefore = scene.playerStats.hp;
+    scene.debugTriggerTimeDistortion();
+    expect(scene.timeAnomalyActive).toBe(true);
+    expect(scene.timeLoopCount).toBe(1);
+    expect(distortions).toHaveLength(1);
+
+    // Player is protected from damage during anomaly
+    scene.debugDamagePlayer(40);
+    expect(scene.playerStats.hp).toBe(hpBefore);
+
+    // Step through full 2850ms anomaly timeline (32 * 100ms)
+    for (let i = 0; i < 32; i += 1) {
+      scene.update(0, 100);
+    }
+    expect(scene.timeAnomalyActive).toBe(false);
+    expect(scene.physics.world.resume).toHaveBeenCalled();
+    expect(baron.aiState).toBe('approach');
+  });
+
+  it('drives player movement via virtual touch input, resets on draft/pause, and fires all 5 Tier 3 Relic weapons', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 8383 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+
+    // Virtual joystick vector moves player smoothly
+    scene.setVirtualInput({ moveX: 0.85, moveY: -0.25 });
+    scene.update(0, 16);
+    expect(scene.player.body.velocity.x).toBeGreaterThan(0);
+    expect(scene.player.body.velocity.y).toBeLessThan(0);
+
+    // Draft clears virtual input cleanly
+    bus.emit(EVENTS.DRAFT_OPENED, { source: 'level_up' });
+    expect(scene.virtualInput).toEqual({ moveX: 0, moveY: 0 });
+
+    // Resume with all 5 weapons at Tier 3 Rare Relic and fire across update ticks without errors
+    bus.emit(EVENTS.DRAFT_RESOLVED, {
+      playerState: {
+        hp: 100,
+        maxHp: 100,
+        moveSpeed: 240,
+        damageMultiplier: 1.5,
+        cooldownMultiplier: 0.7,
+        knockbackMultiplier: 1.4,
+        weapons: [
+          { id: 'cart', tier: 3, rarity: 'rare' },
+          { id: 'pricing_gun', tier: 3, rarity: 'rare' },
+          { id: 'mop_spinner', tier: 3, rarity: 'rare' },
+          { id: 'barcode_laser', tier: 3, rarity: 'rare' },
+          { id: 'can_launcher', tier: 3, rarity: 'rare' },
+        ],
+      },
+    });
+
+    const px = scene.player.x;
+    const py = scene.player.y;
+    scene.debugSpawnEnemy('expired_can', px + 75, py);
+    scene.debugSpawnEnemy('frozen_meal', px + 140, py + 25);
+    scene.weaponCooldowns = {
+      cart: 0,
+      pricing_gun: 0,
+      mop_spinner: 0,
+      barcode_laser: 0,
+      can_launcher: 0,
+    };
+
+    expect(() => {
+      for (let i = 0; i < 12; i += 1) {
+        scene.update(0, 50);
+      }
+    }).not.toThrow();
+    expect(scene.activePuddles.length).toBeGreaterThan(0);
+    expect(scene.projectiles.getLength()).toBeGreaterThan(0);
   });
 });

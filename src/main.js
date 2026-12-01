@@ -8,6 +8,7 @@ import { HudOverlay } from './ui/HudOverlay.js';
 import { PauseOverlay } from './ui/PauseOverlay.js';
 import { SlotDraftOverlay } from './ui/SlotDraftOverlay.js';
 import { TitleScreen } from './ui/TitleScreen.js';
+import { TouchControls } from './ui/TouchControls.js';
 
 const gameContainer = document.getElementById('game-container');
 const hudRoot = document.getElementById('hud-root');
@@ -25,6 +26,7 @@ const gameHandle = createGame({
 
 const uiComponents = [
   new HudOverlay({ root: hudRoot, runState, bus }),
+  new TouchControls({ root: hudRoot, runState, bus }),
   new TitleScreen({ root: overlayRoot, runState, bus }),
   new SlotDraftOverlay({ root: overlayRoot, runState, bus }),
   new PauseOverlay({ root: overlayRoot, runState, bus }),
@@ -105,4 +107,10 @@ window.__MIDNIGHT_MARKDOWN__ = {
     gameHandle.getScene()?.debugTriggerTimeDistortion(),
   debugSetEerieLevel: (level) =>
     gameHandle.getScene()?.debugSetEerieLevel(level),
+  triggerDashFlare: () =>
+    gameHandle.getScene()?.triggerDashFlare?.(),
+  setVirtualInput: (input) =>
+    gameHandle.getScene()?.setVirtualInput?.(input),
+  toggleTouchControls: (forceState) =>
+    bus.emit('ui:touch_preview_toggle', forceState),
 };

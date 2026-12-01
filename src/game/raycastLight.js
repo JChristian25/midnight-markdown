@@ -1,6 +1,13 @@
 const TWO_PI = Math.PI * 2;
 const CORNER_EPS_RAD = 0.0008;
 
+export const FLASHLIGHT_CONFIG = {
+  coneWorldReach: 375,
+  halfConeRad: 0.49,
+  lampOffsetPx: 6,
+  personalAuraRadius: 72,
+};
+
 /**
  * Wraps an angle in radians into [-PI, PI].
  */
@@ -268,4 +275,63 @@ export function computeRaycastCircle(
     origin: { x: ox, y: oy },
     points,
   };
+}
+
+/**
+ * Performs an exact AABB slab line-of-sight test between `(ox, oy)` and `(tx, ty)`.
+ * Returns `true` when no obstacle blocks the segment before `dist - 2`.
+ *
+ * @param {number} ox
+ * @param {number} oy
+ * @param {number} tx
+ * @param {number} ty
+ * @param {Array<{x:number,y:number,width:number,height:number}>} obstacles
+ * @returns {boolean}
+ */
+export function hasRaycastLineOfSight(ox, oy, tx, ty, obstacles) {
+  const dx = tx - ox;
+  const dy = ty - oy;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= 1e-4) return true;
+
+  const boxes = collectNearbyBoxes(ox, oy, dist, obstacles);
+  if (boxes.length === 0) return true;
+
+  const ray = castRayAgainstBoxes(ox, oy, dx / dist, dy / dist, dist, boxes, 0);
+  return !ray.hit || ray.dist >= dist - 2;
+}
+
+/**
+ * Checks whether `(tx, ty)` lies within the unobstructed flashlight cone from `(ox, oy)`.
+ *
+ * @param {number} ox
+ * @param {number} oy
+ * @param {number} aimAngle
+ * @param {number} halfConeRad
+ * @param {number} maxDist
+ * @param {number} tx
+ * @param {number} ty
+ * @param {Array<{x:number,y:number,width:number,height:number}>} obstacles
+ * @returns {boolean}
+ */
+export function isPointIlluminatedByCone(
+  ox,
+  oy,
+  aimAngle,
+  halfConeRad,
+  maxDist,
+  tx,
+  ty,
+  obstacles
+) {
+  const dx = tx - ox;
+  const dy = ty - oy;
+  const dist = Math.hypot(dx, dy);
+  if (dist > maxDist) return false;
+  if (dist <= 1e-4) return true;
+
+  const delta = Math.abs(wrapAngle(Math.atan2(dy, dx) - aimAngle));
+  if (delta > halfConeRad) return false;
+
+  return hasRaycastLineOfSight(ox, oy, tx, ty, obstacles);
 }

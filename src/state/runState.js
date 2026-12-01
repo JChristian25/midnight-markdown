@@ -17,6 +17,7 @@ import {
   STORE_FLOORS,
   STORE_FLOOR_ORDER,
   WEAPONS,
+  WEAPON_EVOLUTIONS,
   WEAPON_IDS,
   WEAPON_SPRITES,
   computePermanentModifiers,
@@ -27,6 +28,7 @@ import {
   getNextMilestoneSec,
   getWeaponDamage,
   getWeaponDisplayName,
+  getWeaponEvolution,
 } from '../config/catalog.js';
 import { getDifficultyParams } from '../game/layoutGenerator.js';
 import { EVENTS } from './events.js';
@@ -117,6 +119,29 @@ function createEmptyBuffs() {
   return buffs;
 }
 
+function createDefaultLifetimeStats() {
+  return {
+    runsCompleted: 0,
+    totalStampsEarned: 0,
+    bestTimeSec: 0,
+    bestKills: 0,
+    bestLoopCount: 0,
+    bestBossKills: 0,
+    bestLevel: 1,
+    totalKills: 0,
+    totalTimeSec: 0,
+  };
+}
+
+function createDefaultBestiary() {
+  return {
+    enemies: {},
+    bosses: {},
+    evolutions: [],
+    floors: ['main_market'],
+  };
+}
+
 /**
  * Builds default Checkout Roulette header text for a given draft source and player level.
  */
@@ -170,15 +195,15 @@ export class RunState {
     this.lastLayoutSignature = null;
     this.lastLayoutArchetype = null;
     this.lastRunReward = null;
+    this.lastRunNewRecords = [];
+    this.timeLoopCount = 0;
+    this.maxEerieLevel = 0;
 
     this.stamps = 0;
     this.metaUpgrades = createEmptyMetaUpgrades();
-    this.lifetimeStats = {
-      runsCompleted: 0,
-      totalStampsEarned: 0,
-      bestTimeSec: 0,
-      bestKills: 0,
-    };
+    this.lifetimeStats = createDefaultLifetimeStats();
+    this.shiftHistory = [];
+    this.bestiary = createDefaultBestiary();
     this.sfxMuted = false;
     this.bgmMuted = false;
     this.sfxVolume = AUDIO_DEFAULTS.sfxVolume;
@@ -223,7 +248,50 @@ export class RunState {
           totalStampsEarned: Math.max(0, Math.floor(Number(parsed.lifetimeStats.totalStampsEarned) || 0)),
           bestTimeSec: Math.max(0, Number(parsed.lifetimeStats.bestTimeSec) || 0),
           bestKills: Math.max(0, Math.floor(Number(parsed.lifetimeStats.bestKills) || 0)),
+          bestLoopCount: Math.max(0, Math.floor(Number(parsed.lifetimeStats.bestLoopCount) || 0)),
+          bestBossKills: Math.max(0, Math.floor(Number(parsed.lifetimeStats.bestBossKills) || 0)),
+          bestLevel: Math.max(1, Math.floor(Number(parsed.lifetimeStats.bestLevel) || 1)),
+          totalKills: Math.max(0, Math.floor(Number(parsed.lifetimeStats.totalKills) || 0)),
+          totalTimeSec: Math.max(0, Number(parsed.lifetimeStats.totalTimeSec) || 0),
         };
+      }
+
+      if (Array.isArray(parsed.shiftHistory)) {
+        this.shiftHistory = parsed.shiftHistory
+          .filter((entry) => entry && typeof entry === 'object')
+          .slice(0, 10)
+          .map((entry) => cloneValue(entry));
+      }
+
+      if (parsed.bestiary && typeof parsed.bestiary === 'object') {
+        const b = createDefaultBestiary();
+        if (parsed.bestiary.enemies && typeof parsed.bestiary.enemies === 'object') {
+          for (const [k, v] of Object.entries(parsed.bestiary.enemies)) {
+            if (v && typeof v === 'object') {
+              b.enemies[k] = {
+                seen: Boolean(v.seen),
+                kills: Math.max(0, Math.floor(Number(v.kills) || 0)),
+              };
+            }
+          }
+        }
+        if (parsed.bestiary.bosses && typeof parsed.bestiary.bosses === 'object') {
+          for (const [k, v] of Object.entries(parsed.bestiary.bosses)) {
+            if (v && typeof v === 'object') {
+              b.bosses[k] = {
+                seen: Boolean(v.seen),
+                kills: Math.max(0, Math.floor(Number(v.kills) || 0)),
+              };
+            }
+          }
+        }
+        if (Array.isArray(parsed.bestiary.evolutions)) {
+          b.evolutions = [...new Set(parsed.bestiary.evolutions.filter((id) => typeof id === 'string'))];
+        }
+        if (Array.isArray(parsed.bestiary.floors)) {
+          b.floors = [...new Set(['main_market', ...parsed.bestiary.floors.filter((id) => typeof id === 'string')])];
+        }
+        this.bestiary = b;
       }
 
       if (typeof parsed.sfxMuted === 'boolean') this.sfxMuted = parsed.sfxMuted;
@@ -240,7 +308,7 @@ export class RunState {
   }
 
   /**
-   * Persists permanent upgrades, Shift Stamps, and audio preferences to localStorage.
+   * Persists permanent upgrades, Shift Stamps, history, bestiary, and audio preferences to localStorage.
    */
   _saveMetaProfile() {
     try {
@@ -249,6 +317,8 @@ export class RunState {
         stamps: this.stamps,
         metaUpgrades: { ...this.metaUpgrades },
         lifetimeStats: { ...this.lifetimeStats },
+        shiftHistory: cloneValue(this.shiftHistory.slice(0, 10)),
+        bestiary: cloneValue(this.bestiary),
         sfxMuted: this.sfxMuted,
         bgmMuted: this.bgmMuted,
         sfxVolume: this.sfxVolume,
@@ -354,6 +424,12 @@ export class RunState {
         if (typeof payload.combatTimeElapsed === 'number') {
           this.combatTimeElapsed = Math.max(0, payload.combatTimeElapsed);
         }
+        if (typeof payload.timeLoopCount === 'number') {
+          this.timeLoopCount = Math.max(this.timeLoopCount, Math.max(0, Math.floor(payload.timeLoopCount)));
+        }
+        if (typeof payload.eerieLevel === 'number') {
+          this.maxEerieLevel = Math.max(this.maxEerieLevel, Math.max(0, Math.floor(payload.eerieLevel)));
+        }
         if (typeof payload.nextMilestoneSec === 'number') {
           this.nextMilestoneSec = Math.max(0, payload.nextMilestoneSec);
         }
@@ -365,10 +441,34 @@ export class RunState {
         this._emitStateChanged();
       }),
 
+      this.bus.on(EVENTS.TIME_DISTORTION, (payload) => {
+        if (this.phase !== 'combat' && this.phase !== 'draft' && this.phase !== 'paused') return;
+        if (typeof payload?.loopNumber === 'number') {
+          this.timeLoopCount = Math.max(this.timeLoopCount, Math.max(0, Math.floor(payload.loopNumber) - 1));
+        }
+        if (typeof payload?.eerieLevel === 'number') {
+          this.maxEerieLevel = Math.max(this.maxEerieLevel, Math.max(0, Math.floor(payload.eerieLevel)));
+        }
+        this._emitStateChanged();
+      }),
+
+      this.bus.on(EVENTS.EERIE_UPDATED, (payload) => {
+        if (typeof payload?.eerieLevel === 'number') {
+          this.maxEerieLevel = Math.max(this.maxEerieLevel, Math.max(0, Math.floor(payload.eerieLevel)));
+        }
+        if (typeof payload?.loopCount === 'number') {
+          this.timeLoopCount = Math.max(this.timeLoopCount, Math.max(0, Math.floor(payload.loopCount)));
+        }
+      }),
+
       this.bus.on(EVENTS.ENEMY_DEFEATED, (payload) => {
         if (this.phase !== 'combat') return;
 
         const enemyKey = payload?.enemyId || payload?.type;
+        if (enemyKey && ENEMIES[enemyKey]) {
+          const cur = this.bestiary.enemies[enemyKey] || { seen: true, kills: 0 };
+          this.bestiary.enemies[enemyKey] = { seen: true, kills: cur.kills + 1 };
+        }
         const enemyDef = enemyKey ? ENEMIES[enemyKey] : null;
         const rawCredits =
           payload?.credits !== undefined
@@ -401,6 +501,10 @@ export class RunState {
 
       this.bus.on(EVENTS.BOSS_SPAWNED, (payload) => {
         if ((this.phase !== 'combat' && this.phase !== 'draft') || !payload) return;
+        if (payload.id && MINI_BOSSES[payload.id]) {
+          const prev = this.bestiary.bosses[payload.id] || { seen: true, kills: 0 };
+          this.bestiary.bosses[payload.id] = { seen: true, kills: prev.kills };
+        }
         this._updateActiveBoss(payload);
         this._emitStateChanged();
       }),
@@ -415,6 +519,10 @@ export class RunState {
         if (this.phase !== 'combat') return;
 
         const bossId = payload?.id || payload?.bossId || this.activeBoss?.id;
+        if (bossId && MINI_BOSSES[bossId]) {
+          const prev = this.bestiary.bosses[bossId] || { seen: true, kills: 0 };
+          this.bestiary.bosses[bossId] = { seen: true, kills: prev.kills + 1 };
+        }
         const bossDef = bossId ? MINI_BOSSES[bossId] : null;
         const rawCredits =
           payload?.credits !== undefined
@@ -482,6 +590,10 @@ export class RunState {
         if (!this.floorsVisited.includes(this.floorId)) {
           this.floorsVisited.push(this.floorId);
         }
+        if (!this.bestiary.floors.includes(this.floorId)) {
+          this.bestiary.floors.push(this.floorId);
+          this._saveMetaProfile();
+        }
 
         const bonusCredits = Math.max(
           0,
@@ -544,24 +656,74 @@ export class RunState {
   }
 
   /**
-   * Computes and banks Shift Stamps & lifetime records when a run ends or cashes out.
+   * Computes and banks Shift Stamps, shift history & personal best records when a run ends or cashes out.
    */
-  _bankRunRewards() {
+  _bankRunRewards(outcome = 'gameover') {
     const reward = computeRunRewardStamps({
       combatTimeElapsed: this.combatTimeElapsed,
       kills: this.kills,
       bossKills: this.bossKills,
       floorsVisited: this.floorsVisited,
     });
+
+    const prev = this.lifetimeStats;
+    const newRecords = [];
+    if (this.combatTimeElapsed > (prev.bestTimeSec || 0) && this.combatTimeElapsed >= 5) {
+      newRecords.push('SURVIVAL TIME');
+    }
+    if (this.kills > (prev.bestKills || 0) && this.kills >= 3) {
+      newRecords.push('KILLS');
+    }
+    if (this.timeLoopCount > (prev.bestLoopCount || 0)) {
+      newRecords.push('TIME LOOP');
+    }
+    if (this.bossKills > (prev.bestBossKills || 0)) {
+      newRecords.push('MINI-BOSSES');
+    }
+
     this.stamps += reward.total;
     this.lifetimeStats.runsCompleted += 1;
     this.lifetimeStats.totalStampsEarned += reward.total;
     this.lifetimeStats.bestTimeSec = Math.max(
-      this.lifetimeStats.bestTimeSec,
+      this.lifetimeStats.bestTimeSec || 0,
       this.combatTimeElapsed
     );
-    this.lifetimeStats.bestKills = Math.max(this.lifetimeStats.bestKills, this.kills);
+    this.lifetimeStats.bestKills = Math.max(this.lifetimeStats.bestKills || 0, this.kills);
+    this.lifetimeStats.bestLoopCount = Math.max(
+      this.lifetimeStats.bestLoopCount || 0,
+      this.timeLoopCount
+    );
+    this.lifetimeStats.bestBossKills = Math.max(
+      this.lifetimeStats.bestBossKills || 0,
+      this.bossKills
+    );
+    this.lifetimeStats.bestLevel = Math.max(this.lifetimeStats.bestLevel || 1, this.level);
+    this.lifetimeStats.totalKills = (this.lifetimeStats.totalKills || 0) + this.kills;
+    this.lifetimeStats.totalTimeSec = Number(
+      ((this.lifetimeStats.totalTimeSec || 0) + this.combatTimeElapsed).toFixed(1)
+    );
+
+    const floorCode = STORE_FLOORS[this.floorId]?.code || '1F';
+    this.shiftHistory = [
+      {
+        id: this.runNumber || this.lifetimeStats.runsCompleted,
+        timestamp: Date.now(),
+        outcome,
+        starterWeaponId: this.lastStarterWeaponId,
+        timeSec: Number(this.combatTimeElapsed.toFixed(1)),
+        loopCount: this.timeLoopCount + 1,
+        kills: this.kills,
+        bossKills: this.bossKills,
+        level: this.level,
+        floorCode,
+        stampsEarned: reward.total,
+        weapons: this.weapons.map((w) => ({ ...w })),
+      },
+      ...this.shiftHistory,
+    ].slice(0, 10);
+
     this.lastRunReward = reward;
+    this.lastRunNewRecords = newRecords;
     this._saveMetaProfile();
     this.bus?.emit(EVENTS.META_UPDATED, {
       stamps: this.stamps,
@@ -678,6 +840,8 @@ export class RunState {
     this.draft = null;
     this.pendingDrafts = [];
     this.currentLayoutMeta = null;
+    this.timeLoopCount = 0;
+    this.maxEerieLevel = 0;
   }
 
   _emitStateChanged() {
@@ -708,6 +872,7 @@ export class RunState {
     this.runNumber += 1;
     this.lastStarterWeaponId = starterWeaponId;
     this.lastRunReward = null;
+    this.lastRunNewRecords = [];
     this._resetRunStats();
 
     this.phase = 'intro';
@@ -745,10 +910,11 @@ export class RunState {
   }
 
   /**
-   * Builds the full list of currently eligible upgrade choices across weapons, skills, and heals.
+   * Builds the full list of currently eligible upgrade choices across evolutions, weapons, skills, and heals.
    */
   _buildCandidatePools() {
     const derived = this._getDerivedStats();
+    const evolutionChoices = [];
     const weaponChoices = [];
     const powerSkillChoices = [];
     const standardSkillChoices = [];
@@ -780,6 +946,7 @@ export class RunState {
     for (const weapon of this.weapons) {
       const rarityLabel = RARITY_CONFIG[weapon.rarity]?.label || 'Common';
       const sprite = WEAPON_SPRITES[weapon.id] || WEAPON_SPRITES.cart;
+      const evo = getWeaponEvolution(weapon.id);
 
       if (weapon.tier === 1) {
         const tier2 = WEAPONS[weapon.id].tiers[2];
@@ -794,6 +961,32 @@ export class RunState {
           description: tier2.summary,
           deltaText: TIER2_DELTA_LABELS[weapon.id] || tier2.name,
           preserveNote: `keeps ${rarityLabel}`,
+          synergyHint: evo
+            ? `Pairs w/ ${SKILLS[evo.requiredSkillId]?.name || evo.requiredSkillId} for T3 Relic`
+            : null,
+          icon: sprite,
+          isJackpot: true,
+        });
+      }
+
+      if (weapon.tier === 2 && evo && (this.buffs[evo.requiredSkillId] || 0) >= 1) {
+        const beforeDmg = getWeaponDamage(weapon);
+        const afterDmg = getWeaponDamage({ ...weapon, tier: 3 });
+        evolutionChoices.push({
+          id: `evolve_${weapon.id}`,
+          type: 'evolution',
+          weaponId: weapon.id,
+          requiredSkillId: evo.requiredSkillId,
+          badge: evo.badge || 'RELIC T3',
+          category: 'RELIC',
+          title: evo.name,
+          subtitle: `${getWeaponDisplayName(weapon)} + ${
+            SKILLS[evo.requiredSkillId]?.name || evo.requiredSkillId
+          } → T3 RELIC`,
+          description: evo.summary,
+          deltaText: `${beforeDmg} → ${afterDmg} DMG (+35%)`,
+          preserveNote: `keeps ${rarityLabel}`,
+          synergyHint: 'TIER 3 RELIC EVOLUTION',
           icon: sprite,
           isJackpot: true,
         });
@@ -825,6 +1018,11 @@ export class RunState {
       if (stacks >= def.maxStacks) continue;
 
       const nextStacks = stacks + 1;
+      const matched = Object.values(WEAPON_EVOLUTIONS).find(
+        (e) =>
+          e.requiredSkillId === skillId &&
+          this.weapons.some((w) => w.id === e.weaponId && w.tier < 3)
+      );
       const choice = {
         id: `skill_${skillId}`,
         type: 'skill',
@@ -836,6 +1034,9 @@ export class RunState {
         description: def.description,
         deltaText: this._formatSkillDelta(skillId, nextStacks, derived),
         preserveNote: `Stack ${nextStacks}/${def.maxStacks}`,
+        synergyHint: matched
+          ? `Relic pair: ${WEAPONS[matched.weaponId].tiers[2].name} → ${matched.name}`
+          : null,
         icon: null,
         isJackpot: JACKPOT_SKILL_IDS.has(skillId),
       };
@@ -869,6 +1070,7 @@ export class RunState {
         : null;
 
     return {
+      evolutionChoices,
       weaponChoices,
       powerSkillChoices,
       standardSkillChoices,
@@ -890,22 +1092,25 @@ export class RunState {
     }
     if (skillId === 'overtime_espresso') {
       const curPct = Math.round(derived.cooldownMultiplier * 100);
+      const basePermCd = derived.permMods?.cooldownMult ?? 1;
       const nextPct = Math.round(
-        Math.pow(SKILLS.overtime_espresso.cooldownMultPerStack, nextStacks) * 100
+        basePermCd * Math.pow(SKILLS.overtime_espresso.cooldownMultPerStack, nextStacks) * 100
       );
       return `${curPct}% → ${nextPct}% CD`;
     }
     if (skillId === 'barcode_overclock') {
       const curPct = Math.round(derived.damageMultiplier * 100);
+      const basePermDmg = derived.permMods?.damageMult ?? 1;
       const nextPct = Math.round(
-        (1 + nextStacks * SKILLS.barcode_overclock.damageMultPerStack) * 100
+        basePermDmg * (1 + nextStacks * SKILLS.barcode_overclock.damageMultPerStack) * 100
       );
       return `${curPct}% → ${nextPct}% DMG`;
     }
     if (skillId === 'heavy_bumper') {
       const curPct = Math.round(derived.knockbackMultiplier * 100);
+      const basePermKb = derived.permMods?.knockbackMult ?? 1;
       const nextPct = Math.round(
-        (1 + nextStacks * SKILLS.heavy_bumper.knockbackMultPerStack) * 100
+        basePermKb * (1 + nextStacks * SKILLS.heavy_bumper.knockbackMultPerStack) * 100
       );
       return `${curPct}% → ${nextPct}% KB`;
     }
@@ -933,16 +1138,22 @@ export class RunState {
         return true;
       };
 
+      const evolutions = shuffleCopy(pools.evolutionChoices);
       const weapons = shuffleCopy(pools.weaponChoices);
       const powerSkills = shuffleCopy(pools.powerSkillChoices);
       const otherSkills = shuffleCopy(pools.standardSkillChoices);
 
       if (source === 'boss_jackpot') {
+        for (const e of evolutions.slice(0, 2)) addChoice(e);
         for (const w of weapons.slice(0, 2)) addChoice(w);
         for (const s of powerSkills) addChoice(s);
+        for (const e of evolutions.slice(2)) addChoice(e);
         for (const w of weapons.slice(2)) addChoice(w);
         for (const s of otherSkills) addChoice(s);
       } else {
+        if (evolutions.length > 0) {
+          addChoice(evolutions[0]);
+        }
         const allSkills = shuffleCopy([
           ...powerSkills,
           ...otherSkills,
@@ -954,6 +1165,7 @@ export class RunState {
           ...allSkills,
         ]);
         for (const item of mixed) addChoice(item);
+        for (const e of evolutions) addChoice(e);
         for (const w of weapons) addChoice(w);
       }
 
@@ -1134,6 +1346,25 @@ export class RunState {
       return;
     }
 
+    if (choice.type === 'evolution') {
+      const weapon = this.weapons.find((w) => w.id === choice.weaponId);
+      if (weapon && weapon.tier === 2) {
+        // Strictly preserve existing weapon.rarity
+        weapon.tier = 3;
+        if (!this.bestiary.evolutions.includes(weapon.id)) {
+          this.bestiary.evolutions.push(weapon.id);
+          this._saveMetaProfile();
+        }
+        this.bus?.emit(EVENTS.WEAPON_EVOLVED, {
+          weaponId: weapon.id,
+          name: getWeaponDisplayName(weapon),
+          rarity: weapon.rarity,
+          tier: 3,
+        });
+      }
+      return;
+    }
+
     if (choice.type === 'rarity_upgrade') {
       const weapon = this.weapons.find((w) => w.id === choice.weaponId);
       if (weapon && weapon.rarity === 'common') {
@@ -1232,9 +1463,10 @@ export class RunState {
    */
   abandonToTitle() {
     if (this.combatTimeElapsed >= 5 || this.kills >= 3) {
-      this._bankRunRewards();
+      this._bankRunRewards('clocked_out');
     } else {
       this.lastRunReward = null;
+      this.lastRunNewRecords = [];
     }
     this.resetToTitle();
   }
@@ -1399,13 +1631,11 @@ export class RunState {
   resetMetaProgress() {
     this.stamps = 0;
     this.metaUpgrades = createEmptyMetaUpgrades();
-    this.lifetimeStats = {
-      runsCompleted: 0,
-      totalStampsEarned: 0,
-      bestTimeSec: 0,
-      bestKills: 0,
-    };
+    this.lifetimeStats = createDefaultLifetimeStats();
+    this.shiftHistory = [];
+    this.bestiary = createDefaultBestiary();
     this.lastRunReward = null;
+    this.lastRunNewRecords = [];
     this._saveMetaProfile();
     this.bus?.emit(EVENTS.META_UPDATED, {
       stamps: this.stamps,
@@ -1586,6 +1816,8 @@ export class RunState {
       buffs: { ...this.buffs },
       combatTimeElapsed: this.combatTimeElapsed,
       nextMilestoneSec: this.nextMilestoneSec,
+      timeLoopCount: this.timeLoopCount,
+      maxEerieLevel: this.maxEerieLevel,
       kills: this.kills,
       enemiesDefeated: this.kills,
       bossKills: this.bossKills,
@@ -1603,7 +1835,10 @@ export class RunState {
       metaUpgrades: { ...this.metaUpgrades },
       permMods: cloneValue(derived.permMods),
       lifetimeStats: { ...this.lifetimeStats },
+      shiftHistory: cloneValue(this.shiftHistory),
+      bestiary: cloneValue(this.bestiary),
       lastRunReward: this.lastRunReward ? cloneValue(this.lastRunReward) : null,
+      lastRunNewRecords: [...this.lastRunNewRecords],
       pendingClockOutReward: this.previewCurrentReward(),
       sfxMuted: this.sfxMuted,
       bgmMuted: this.bgmMuted,

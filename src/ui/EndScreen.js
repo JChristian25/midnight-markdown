@@ -38,6 +38,12 @@ export class EndScreen {
       if (upgradesBtn) {
         this.bus?.emit('ui:title_view', 'upgrades');
         this.runState.resetToTitle();
+        return;
+      }
+      const handbookBtn = event.target.closest('[data-action="goto-handbook"]');
+      if (handbookBtn) {
+        this.bus?.emit('ui:title_view', 'handbook');
+        this.runState.resetToTitle();
       }
     };
     this.el.addEventListener('click', this._onClick);
@@ -74,18 +80,21 @@ export class EndScreen {
       .map((weapon) => {
         const rarityCfg = RARITY_CONFIG[weapon.rarity] || RARITY_CONFIG.common;
         const isRare = weapon.rarity === 'rare';
+        const isRelic = (weapon.tier || 1) >= 3;
         const dmg = Math.round(getWeaponDamage(weapon) * (damageMultiplier || 1));
         const name = getWeaponDisplayName(weapon);
         const spriteSrc = WEAPON_SPRITES[weapon.id] || WEAPON_SPRITES.cart;
 
         return `
-          <div class="end-weapon-row${isRare ? ' is-rare' : ''}">
+          <div class="end-weapon-row${isRare ? ' is-rare' : ''}${isRelic ? ' is-relic' : ''}">
             <div class="end-weapon-ident">
               <img class="end-weapon-sprite" src="${spriteSrc}" alt="${name}" />
               <div>
                 <strong class="end-weapon-name">${name}</strong>
                 <div class="receipt-weapon-tags">
-                  <span class="ink-badge ink-badge--green">TIER ${weapon.tier}</span>
+                  <span class="ink-badge ${isRelic ? 'ink-badge--relic' : 'ink-badge--green'}">${
+                    isRelic ? 'RELIC T3 ★' : `TIER ${weapon.tier}`
+                  }</span>
                   <span class="ink-badge ${isRare ? 'ink-badge--foil' : 'ink-badge--newsprint'}">
                     ${rarityCfg.label.toUpperCase()} ${rarityCfg.multiplier.toFixed(1)}×
                   </span>
@@ -134,6 +143,10 @@ export class EndScreen {
     const killsCount = state.kills ?? 0;
     const bossKillsCount = state.bossKills ?? 0;
     const levelReached = state.level ?? 1;
+    const loopReached = (state.timeLoopCount || 0) + 1;
+    const newRecords = new Set(state.lastRunNewRecords || []);
+    const recBadge = (key) =>
+      newRecords.has(key) ? '<span class="end-record-badge">★ NEW RECORD</span>' : '';
     const reward = state.lastRunReward || { total: 0, breakdown: {} };
     const b = reward.breakdown || {};
     const walletStamps = state.stamps ?? 0;
@@ -171,9 +184,14 @@ export class EndScreen {
 
         <div class="end-ledger">
           <div class="end-ledger-row">
-            <span class="end-ledger-label">SURVIVAL TIME</span>
+            <span class="end-ledger-label">SURVIVAL TIME ${recBadge('SURVIVAL TIME')}</span>
             <span class="end-ledger-dots" aria-hidden="true"></span>
             <strong class="end-ledger-val" data-testid="end-survival-time">${formatTime(state.combatTimeElapsed)}</strong>
+          </div>
+          <div class="end-ledger-row">
+            <span class="end-ledger-label">TIME LOOP REACHED ${recBadge('TIME LOOP')}</span>
+            <span class="end-ledger-dots" aria-hidden="true"></span>
+            <strong class="end-ledger-val" data-testid="end-loop-reached">Loop #${loopReached}</strong>
           </div>
           <div class="end-ledger-row">
             <span class="end-ledger-label">LEVEL REACHED</span>
@@ -186,12 +204,12 @@ export class EndScreen {
             <strong class="end-ledger-val" data-testid="end-floors-visited">${floorsLabel}</strong>
           </div>
           <div class="end-ledger-row">
-            <span class="end-ledger-label">MINI-BOSSES CLEARED</span>
+            <span class="end-ledger-label">MINI-BOSSES CLEARED ${recBadge('MINI-BOSSES')}</span>
             <span class="end-ledger-dots" aria-hidden="true"></span>
             <strong class="end-ledger-val" data-testid="end-boss-kills">${bossKillsCount}</strong>
           </div>
           <div class="end-ledger-row">
-            <span class="end-ledger-label">ENEMIES CLEARED</span>
+            <span class="end-ledger-label">ENEMIES CLEARED ${recBadge('KILLS')}</span>
             <span class="end-ledger-dots" aria-hidden="true"></span>
             <strong class="end-ledger-val" data-testid="end-enemies-defeated">${killsCount}</strong>
           </div>
@@ -230,6 +248,14 @@ export class EndScreen {
             <span class="receipt-barcode-code">SHIFT #${String(state.runNumber || 1).padStart(4, '0')} · THANK YOU FOR WORKING LATE</span>
           </div>
           <div class="end-footer-actions">
+            <button
+              type="button"
+              class="tk-btn tk-btn--paper end-handbook-btn"
+              data-action="goto-handbook"
+              data-testid="end-handbook-btn"
+            >
+              Shift Log
+            </button>
             <button
               type="button"
               class="tk-btn tk-btn--yellow end-upgrades-btn"

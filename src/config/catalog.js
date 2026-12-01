@@ -130,6 +130,18 @@ export const PLAYER_BASE_STATS = {
   invulnMs: 520,
 };
 
+export const DASH_FLARE_CONFIG = {
+  cooldownMs: 4200,
+  minCooldownMs: 1800,
+  dashDurationMs: 180,
+  dashSpeed: 580,
+  invulnMs: 280,
+  flareRadius: 230,
+  flareBlindMs: 1800,
+  mannequinFreezeMs: 2400,
+  flareLightMs: 520,
+};
+
 export const RARITY_CONFIG = {
   common: {
     id: 'common',
@@ -193,6 +205,10 @@ export const WEAPONS = {
         name: 'Reinforced Cart',
         summary: 'Knocked-back enemies smash into enemies behind them.',
       },
+      3: {
+        name: 'Forklift Juggernaut',
+        summary: '200° reinforced sweep with extended reach, triple domino chain, and shockwave push.',
+      },
     },
   },
   pricing_gun: {
@@ -211,6 +227,10 @@ export const WEAPONS = {
       2: {
         name: 'Rapid Tagger',
         summary: 'Auto-fires a 3-shot burst of price tags at the nearest enemy.',
+      },
+      3: {
+        name: 'Hyper-Markdown Gatling',
+        summary: '5-round high-velocity burst that pierces 2 foes and ricochets to the next target.',
       },
     },
   },
@@ -235,6 +255,10 @@ export const WEAPONS = {
         name: 'Turbo Floor Buffer',
         summary: 'Wide spin that leaves damaging, slippery soapy puddles.',
       },
+      3: {
+        name: 'Industrial Wax Vortex',
+        summary: '38% wider spin pulls outer foes inward and leaves electrified high-voltage puddles.',
+      },
     },
   },
   barcode_laser: {
@@ -252,6 +276,10 @@ export const WEAPONS = {
       2: {
         name: 'Overclocked Prism',
         summary: 'Fires a 3-beam piercing fan slicing across entire aisles.',
+      },
+      3: {
+        name: 'Checkout Deathray',
+        summary: '5-beam wide crimson-gold laser fan slicing across entire aisles.',
       },
     },
   },
@@ -274,9 +302,58 @@ export const WEAPONS = {
         name: 'Mega Case Mortar',
         summary: 'Huge blast that scatters 3 explosive mini-can bomblets.',
       },
+      3: {
+        name: 'Pallet Nuke Barrage',
+        summary: 'Massive clearance blast that scatters 5 explosive mini-can bomblets.',
+      },
     },
   },
 };
+
+export const WEAPON_EVOLUTIONS = {
+  cart: {
+    weaponId: 'cart',
+    requiredSkillId: 'heavy_bumper',
+    name: 'Forklift Juggernaut',
+    summary: '200° wide sweep, 3-deep domino chain & shockwave push.',
+    badge: 'RELIC T3',
+  },
+  pricing_gun: {
+    weaponId: 'pricing_gun',
+    requiredSkillId: 'overtime_espresso',
+    name: 'Hyper-Markdown Gatling',
+    summary: '5-shot piercing burst with automatic target ricochet.',
+    badge: 'RELIC T3',
+  },
+  mop_spinner: {
+    weaponId: 'mop_spinner',
+    requiredSkillId: 'express_lane',
+    name: 'Industrial Wax Vortex',
+    summary: 'Wide vortex spin & electrified oversized soap puddles.',
+    badge: 'RELIC T3',
+  },
+  barcode_laser: {
+    weaponId: 'barcode_laser',
+    requiredSkillId: 'barcode_overclock',
+    name: 'Checkout Deathray',
+    summary: '5-beam overclocked prism fan with amplified width & flash.',
+    badge: 'RELIC T3',
+  },
+  can_launcher: {
+    weaponId: 'can_launcher',
+    requiredSkillId: 'clearance_shockwave',
+    name: 'Pallet Nuke Barrage',
+    summary: 'Giant splash radius scattering 5 cluster bomblets.',
+    badge: 'RELIC T3',
+  },
+};
+
+/**
+ * Returns the Tier 3 Relic Evolution recipe for a weapon ID, if any.
+ */
+export function getWeaponEvolution(weaponId) {
+  return WEAPON_EVOLUTIONS[weaponId] || null;
+}
 
 export const WEAPON_IDS = [
   'cart',
@@ -411,7 +488,172 @@ export const ENEMIES = {
     xp: 22,
     knockbackResist: 0.55,
   },
+  weeping_mannequin: {
+    id: 'weeping_mannequin',
+    name: 'Weeping Mannequin',
+    hp: 62,
+    speed: 225,
+    radius: 13,
+    damage: 20,
+    credits: 9,
+    xp: 18,
+    knockbackResist: 0.45,
+    lightReactive: true,
+    floors: 'all',
+  },
+  spill_spitter: {
+    id: 'spill_spitter',
+    name: 'Spill Spitter',
+    hp: 54,
+    speed: 78,
+    radius: 13,
+    damage: 13,
+    projectileDamage: 14,
+    projectileSpeed: 295,
+    puddleDamage: 8,
+    puddleDurationMs: 3400,
+    puddleRadius: 44,
+    preferredMinRange: 165,
+    preferredMaxRange: 275,
+    windupMs: 620,
+    fireCooldownMs: 2600,
+    credits: 8,
+    xp: 16,
+    knockbackResist: 0.9,
+    floors: 'all',
+  },
+  frost_crawler: {
+    id: 'frost_crawler',
+    name: 'Sub-Zero Crawler',
+    hp: 44,
+    speed: 144,
+    radius: 12,
+    damage: 14,
+    chillMs: 1400,
+    credits: 7,
+    xp: 15,
+    knockbackResist: 0.95,
+    exclusiveFloor: 'cold_storage',
+  },
+  pallet_hauler: {
+    id: 'pallet_hauler',
+    name: 'Crated Hauler',
+    hp: 155,
+    speed: 62,
+    radius: 22,
+    damage: 24,
+    credits: 14,
+    xp: 24,
+    chestDropChance: 0.18,
+    knockbackResist: 0.4,
+    exclusiveFloor: 'stockroom',
+  },
+  grease_fiend: {
+    id: 'grease_fiend',
+    name: 'Deli Fryer Imp',
+    hp: 38,
+    speed: 162,
+    radius: 11,
+    damage: 16,
+    deathBlastRadius: 68,
+    deathBlastDamage: 12,
+    credits: 8,
+    xp: 26,
+    knockbackResist: 1.0,
+    exclusiveFloor: 'deli_bakery',
+  },
 };
+
+export const BESTIARY_ENTRIES = [
+  {
+    id: 'expired_can',
+    category: 'enemy',
+    name: 'Expired Can',
+    floorTag: 'ALL FLOORS',
+    threat: 'SWARMER',
+    tip: 'Relentless rusted tin horde. Weaves around your flashlight beam to flank from behind.',
+  },
+  {
+    id: 'spoiled_soda',
+    category: 'enemy',
+    name: 'Spoiled Soda',
+    floorTag: 'ALL FLOORS',
+    threat: 'CHARGER',
+    tip: 'Telegraphs a red pressurized fizz line before rocketing forward; shove with Cart or Flash Dash to interrupt.',
+  },
+  {
+    id: 'frozen_meal',
+    category: 'enemy',
+    name: 'Swollen Frozen Meal',
+    floorTag: 'ALL FLOORS',
+    threat: 'JUGGERNAUT',
+    tip: 'Heavy armored tray that resists knockback and can drop Supply Chests on defeat.',
+  },
+  {
+    id: 'weeping_mannequin',
+    category: 'enemy',
+    name: 'Weeping Mannequin',
+    floorTag: 'ALL FLOORS · LIGHT-REACTIVE',
+    threat: 'STALKER',
+    tip: 'Hold your flashlight beam or Flash Dash flare on it to petrify it solid; break line of sight and it sprints.',
+  },
+  {
+    id: 'spill_spitter',
+    category: 'enemy',
+    name: 'Spill Spitter',
+    floorTag: 'ALL FLOORS · RANGED',
+    threat: 'ARTILLERY',
+    tip: 'Keeps mid-range distance and lobs toxic lime globs that leave corrosive floor puddles.',
+  },
+  {
+    id: 'frost_crawler',
+    category: 'enemy',
+    name: 'Sub-Zero Crawler',
+    floorTag: 'B1 · COLD STORAGE',
+    threat: 'CRYO FLANKER',
+    tip: 'Fast basement freezer horror whose bite applies a slowing frost chill.',
+  },
+  {
+    id: 'pallet_hauler',
+    category: 'enemy',
+    name: 'Crated Hauler',
+    floorTag: '2F · BULK STOCKROOM',
+    threat: 'ARMORED CARRIER',
+    tip: 'Reinforced warehouse brute carrying stolen clearance stock — high chance to drop a Supply Chest.',
+  },
+  {
+    id: 'grease_fiend',
+    category: 'enemy',
+    name: 'Deli Fryer Imp',
+    floorTag: '3F · DELI & BAKERY',
+    threat: 'VOLATILE',
+    tip: 'Erratic burning fryer demon that erupts in an amber grease blast upon defeat — keep clear!',
+  },
+  {
+    id: 'boss_pallet_golem',
+    category: 'boss',
+    name: 'Pallet Golem',
+    floorTag: 'MILESTONE BOSS',
+    threat: 'BULK WAREHOUSE BRUTE',
+    tip: 'Crushes aisles with high-speed slam dashes; bait charges into steel shelves to stun.',
+  },
+  {
+    id: 'boss_soda_baron',
+    category: 'boss',
+    name: 'Soda Baron',
+    floorTag: 'MILESTONE BOSS',
+    threat: 'CARBONATED TYRANT',
+    tip: 'Emits 8-way fizz orb novas. Use Flash Dash invulnerability or shelves to weave through.',
+  },
+  {
+    id: 'boss_freezer_king',
+    category: 'boss',
+    name: 'Freezer King',
+    floorTag: 'MILESTONE BOSS',
+    threat: 'SUB-ZERO OVERLORD',
+    tip: 'Detonates a 165px chilling frost ring alongside 10-way ice shards. Stay outside the blue ring telegraph!',
+  },
+];
 
 export const MINI_BOSSES = {
   boss_pallet_golem: {
@@ -638,7 +880,8 @@ export function computeRunPowerScore({
   let weaponScore = 0;
   for (const w of weapons) {
     let wVal = 1.0;
-    if ((w?.tier || 1) >= 2) wVal *= 1.42;
+    if ((w?.tier || 1) >= 3) wVal *= 1.85;
+    else if ((w?.tier || 1) >= 2) wVal *= 1.42;
     if (w?.rarity === 'rare') wVal *= 1.35;
     weaponScore += wVal;
   }
@@ -718,12 +961,13 @@ export function getNextMilestoneSec(milestoneIndex) {
 
 /**
  * Computes effective weapon damage rounded to the nearest integer.
- * Tier affects behavior only; rarity scales damage.
+ * Tier 1-2 affect behavior; Tier 3 Relic Evolution adds +35% damage on top of rarity.
  */
 export function getWeaponDamage(weapon) {
   const def = WEAPONS[weapon.id];
   const rarity = RARITY_CONFIG[weapon.rarity] || RARITY_CONFIG.common;
-  return Math.round(def.baseDamage * rarity.multiplier);
+  const tierMult = (weapon.tier || 1) >= 3 ? 1.35 : 1.0;
+  return Math.round(def.baseDamage * rarity.multiplier * tierMult);
 }
 
 /**

@@ -9,6 +9,7 @@ const BADGE_SIGILS = {
   SHOCK: '💥',
   FORCE: '🛒',
   HEAL: '☕',
+  'RELIC T3': '★',
 };
 
 function escapeHtml(text) {
@@ -43,6 +44,7 @@ function getSourceMeta(source) {
 }
 
 function getChoiceVariantClass(choice) {
+  if (choice.type === 'evolution') return 'is-evolution';
   if (choice.type === 'rarity_upgrade') return 'is-rarity';
   if (choice.type === 'tier_upgrade' || choice.type === 'unlock_weapon') return 'is-weapon';
   if (choice.type === 'heal') return 'is-heal';
@@ -50,6 +52,7 @@ function getChoiceVariantClass(choice) {
 }
 
 function getChoiceBadgeClass(choice) {
+  if (choice.type === 'evolution') return 'ink-badge--relic';
   if (choice.type === 'rarity_upgrade') return 'ink-badge--foil';
   if (choice.type === 'tier_upgrade') return 'ink-badge--green';
   if (choice.type === 'unlock_weapon') return 'ink-badge--red';
@@ -171,6 +174,11 @@ export class SlotDraftOverlay {
         </div>
 
         <p class="slot-reel-desc">${escapeHtml(choice.description)}</p>
+        ${
+          choice.synergyHint
+            ? `<div class="slot-synergy-hint">${escapeHtml(choice.synergyHint)}</div>`
+            : ''
+        }
 
         <div class="slot-reel-bottom">
           <span class="slot-delta-pill">${escapeHtml(choice.deltaText)}</span>

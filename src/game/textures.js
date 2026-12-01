@@ -586,6 +586,102 @@ export function ensureTextures(scene) {
     g.fillRect(30, 21, 4, 3);
   });
 
+  // 5b. Phase 11 procedural enemies & acid spill hazards
+  makeTexture(scene, 'enemy_weeping_mannequin', 34, 34, (g) => {
+    g.fillStyle(0x020617, 0.35);
+    g.fillCircle(17, 20, 12);
+    g.fillStyle(0xeae4d2, 1);
+    g.fillRoundedRect(8, 12, 18, 18, 6);
+    g.fillCircle(17, 11, 8);
+    g.lineStyle(1.8, 0x1e293b, 0.95);
+    g.strokeCircle(17, 11, 8);
+    g.fillStyle(0x090a0c, 1);
+    g.fillCircle(14, 10, 2);
+    g.fillCircle(20, 10, 2);
+    g.fillRect(15, 14, 4, 1.5);
+  });
+
+  makeTexture(scene, 'enemy_spill_spitter', 34, 34, (g) => {
+    g.fillStyle(0x14532d, 1);
+    g.fillRoundedRect(5, 7, 24, 22, 6);
+    g.fillStyle(0x84cc16, 1);
+    g.fillRoundedRect(8, 5, 18, 8, 4);
+    g.lineStyle(2, 0x0f172a, 0.95);
+    g.strokeRoundedRect(5, 7, 24, 22, 6);
+    g.fillStyle(0xd9f99d, 1);
+    g.fillCircle(13, 17, 3);
+    g.fillCircle(21, 17, 3);
+  });
+
+  makeTexture(scene, 'enemy_frost_crawler', 32, 32, (g) => {
+    g.fillStyle(0x0284c7, 1);
+    g.fillTriangle(16, 3, 28, 22, 4, 22);
+    g.fillStyle(0x67e8f9, 1);
+    g.fillTriangle(16, 7, 24, 21, 8, 21);
+    g.lineStyle(1.8, 0x0f172a, 0.9);
+    g.strokeRoundedRect(6, 14, 20, 11, 4);
+    g.fillStyle(0xe0f2fe, 1);
+    g.fillCircle(12, 17, 2);
+    g.fillCircle(20, 17, 2);
+  });
+
+  makeTexture(scene, 'enemy_pallet_hauler', 50, 50, (g) => {
+    g.fillStyle(0x78350f, 1);
+    g.fillRoundedRect(3, 4, 44, 42, 6);
+    g.fillStyle(0xd97706, 1);
+    g.fillRoundedRect(7, 8, 36, 34, 4);
+    g.fillStyle(0xfacc15, 1);
+    g.fillRect(7, 15, 36, 4);
+    g.fillRect(7, 31, 36, 4);
+    g.lineStyle(2.2, 0x1e293b, 0.95);
+    g.strokeRoundedRect(3, 4, 44, 42, 6);
+    g.fillStyle(0xef4444, 1);
+    g.fillRect(15, 22, 6, 4);
+    g.fillRect(29, 22, 6, 4);
+  });
+
+  makeTexture(scene, 'enemy_grease_fiend', 30, 30, (g) => {
+    g.fillStyle(0x9a3412, 1);
+    g.fillCircle(15, 16, 11);
+    g.fillStyle(0xf97316, 1);
+    g.fillTriangle(8, 12, 15, 2, 22, 12);
+    g.lineStyle(1.8, 0x1e293b, 0.95);
+    g.strokeCircle(15, 16, 11);
+    g.fillStyle(0xfef08a, 1);
+    g.fillCircle(11, 15, 2.2);
+    g.fillCircle(19, 15, 2.2);
+  });
+
+  makeTexture(scene, 'acid_glob', 14, 14, (g) => {
+    g.fillStyle(0x65a30d, 1);
+    g.fillCircle(7, 7, 6);
+    g.fillStyle(0xd9f99d, 0.95);
+    g.fillCircle(5.5, 5.5, 3);
+    g.lineStyle(1.2, 0x14532d, 0.9);
+    g.strokeCircle(7, 7, 6);
+  });
+
+  makeTexture(scene, 'acid_puddle', 88, 88, (g) => {
+    g.fillStyle(0x65a30d, 0.36);
+    g.fillCircle(44, 44, 38);
+    g.fillCircle(28, 39, 21);
+    g.fillCircle(59, 41, 20);
+    g.fillCircle(42, 57, 21);
+    g.fillStyle(0xa3e635, 0.42);
+    g.fillCircle(44, 44, 26);
+    g.lineStyle(2, 0xd9f99d, 0.72);
+    g.strokeCircle(44, 44, 36);
+    for (const [bx, by, br] of [
+      [30, 34, 5],
+      [56, 38, 4.5],
+      [48, 56, 6],
+      [35, 55, 4],
+    ]) {
+      g.fillStyle(0xd9f99d, 0.65);
+      g.fillCircle(bx, by, br);
+    }
+  });
+
   // Mini-Boss & Portal procedural fallbacks (for headless tests without preload())
   makeTexture(scene, 'boss_pallet_golem', 128, 128, (g) => {
     drawBossFallback(g, 0xc28e50, 0xfacc15, 0xef4444);

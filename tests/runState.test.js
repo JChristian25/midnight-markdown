@@ -3,6 +3,7 @@ import {
   DRAFT_CONFIG,
   ENEMIES,
   HEAL_ITEM,
+  MAX_WEAPONS,
   MINI_BOSSES,
   PLAYER_BASE_STATS,
   PORTAL_CONFIG,
@@ -29,6 +30,14 @@ function createHarness() {
     });
   }
   return { bus, state, emitted };
+}
+
+/**
+ * Helper to start a run and immediately finish the opening intro cutscene into active combat.
+ */
+function startCombatRun(bus, state, weaponId = 'cart') {
+  state.startRun(weaponId);
+  bus.emit(EVENTS.INTRO_COMPLETED);
 }
 
 /**
@@ -64,14 +73,36 @@ function pickSpecificChoice(state, predicate, source = 'level_up') {
 }
 
 describe('RunState continuous survival & Slot Draft state machine', () => {
-  it('starts straight into continuous combat on 1F Main Market with baseline stats and all 6 skills at 0', () => {
-    const { state, emitted } = createHarness();
+  it('enters intro cutscene on startRun and starts continuous combat on 1F Main Market with baseline stats and all 6 skills at 0', () => {
+    const { bus, state, emitted } = createHarness();
 
     state.startRun('cart');
-    const snap = state.getSnapshot();
+    let snap = state.getSnapshot();
+
+    expect(snap.phase).toBe('intro');
+    expect(snap.runNumber).toBe(1);
+    expect(emitted.map((e) => e.event)).toEqual([
+      EVENTS.START_NEW_RUN,
+      EVENTS.INTRO_STARTED,
+      EVENTS.STATE_CHANGED,
+      EVENTS.UI_SFX,
+    ]);
+    expect(emitted[0].payload).toMatchObject({
+      starterWeaponId: 'cart',
+      previousSignature: null,
+      previousArchetype: null,
+    });
+    expect(emitted[0].payload.playerState).toBeTruthy();
+    expect(emitted[1].payload).toMatchObject({
+      starterWeaponId: 'cart',
+    });
+    expect(emitted[3].payload).toEqual({ kind: 'confirm' });
+
+    emitted.length = 0;
+    bus.emit(EVENTS.INTRO_COMPLETED);
+    snap = state.getSnapshot();
 
     expect(snap.phase).toBe('combat');
-    expect(snap.runNumber).toBe(1);
     expect(snap.floorId).toBe('main_market');
     expect(snap.floorNumber).toBe(1);
     expect(snap.floorName).toBe(STORE_FLOORS.main_market.name);
@@ -103,22 +134,15 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
     }
 
     expect(emitted.map((e) => e.event)).toEqual([
-      EVENTS.START_NEW_RUN,
       EVENTS.START_WAVE,
       EVENTS.STATE_CHANGED,
-      EVENTS.UI_SFX,
+      EVENTS.INTRO_COMPLETED,
     ]);
-    expect(emitted[0].payload).toEqual({
-      starterWeaponId: 'cart',
-      previousSignature: null,
-      previousArchetype: null,
-    });
-    expect(emitted[1].payload).toMatchObject({
+    expect(emitted[0].payload).toMatchObject({
       wave: 1,
       floorId: 'main_market',
       floorNumber: 1,
     });
-    expect(emitted[3].payload).toEqual({ kind: 'confirm' });
   });
 
   it('rejects invalid starter weapon IDs and supports pricing_gun starter', () => {
@@ -133,7 +157,7 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
 
   it('awards XP on kills, auto-triggers level_up draft at xpToNext, pauses combat, and resolves cleanly', () => {
     const { bus, state, emitted } = createHarness();
-    state.startRun('cart');
+    startCombatRun(bus, state, 'cart');
     emitted.length = 0;
 
     bus.emit(EVENTS.WAVE_TICK, { combatTimeElapsed: 12.5 });
@@ -182,9 +206,9 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
 
   it('tracks activeBoss, heals +15 HP on BOSS_DEFEATED, updates milestone, and queues level_up + boss_jackpot drafts', () => {
     const { bus, state, emitted } = createHarness();
-    state.startRun('cart');
+    startCombatRun(bus, state, 'cart');
 
-    bus.emit(EVENTS.PLAYER_DAMAGED, { hp: 70 });
+    bus.emit(EVENTS.PLAYER_DAMAGED, { hp: 55 });
     bus.emit(EVENTS.BOSS_SPAWNED, {
       id: 'boss_pallet_golem',
       name: MINI_BOSSES.boss_pallet_golem.name,
@@ -214,7 +238,7 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
     let snap = state.getSnapshot();
     expect(snap.activeBoss).toBeNull();
     expect(snap.bossKills).toBe(1);
-    expect(snap.hp).toBe(85); // 70 + 15 healed
+    expect(snap.hp).toBe(70); // 55 + 15 healed (maxHp 80)
     expect(snap.credits).toBe(75); // 30 + 45
     expect(snap.level).toBe(2);
     expect(snap.xp).toBe(10); // 55 - 45
@@ -253,7 +277,7 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
 
   it('supports manual spin (40 cr), MANUAL_SPIN_REQUESTED, rerollDraft (15 cr), and triggerDebugDraft', () => {
     const { bus, state, emitted } = createHarness();
-    state.startRun('cart');
+    startCombatRun(bus, state, 'cart');
 
     // Starting credits = 30 < 40 -> manual spin fails with error SFX
     emitted.length = 0;
@@ -367,17 +391,19 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
 
   it('applies all 6 SKILLS modifiers, Breakroom Coffee heal, and generates 3 fallback choices even when maxed', () => {
     const { bus, state } = createHarness();
-    state.startRun('cart');
+    startCombatRun(bus, state, 'cart');
 
-    // Max weapons first so skills populate cleanly
-    pickSpecificChoice(state, (c) => c.type === 'unlock_weapon');
-    pickSpecificChoice(state, (c) => c.type === 'tier_upgrade' && c.weaponId === 'cart');
-    pickSpecificChoice(state, (c) => c.type === 'tier_upgrade' && c.weaponId === 'pricing_gun');
-    pickSpecificChoice(state, (c) => c.type === 'rarity_upgrade' && c.weaponId === 'cart');
-    pickSpecificChoice(state, (c) => c.type === 'rarity_upgrade' && c.weaponId === 'pricing_gun');
+    // Fill all MAX_WEAPONS slots and upgrade every owned weapon to Tier 2 Rare so skills populate cleanly
+    while (state.getSnapshot().weapons.length < MAX_WEAPONS) {
+      pickSpecificChoice(state, (c) => c.type === 'unlock_weapon');
+    }
+    for (const w of state.getSnapshot().weapons) {
+      pickSpecificChoice(state, (c) => c.type === 'tier_upgrade' && c.weaponId === w.id);
+      pickSpecificChoice(state, (c) => c.type === 'rarity_upgrade' && c.weaponId === w.id);
+    }
 
     // Damage player first to test thick_apron healOnBuy and Breakroom Coffee
-    bus.emit(EVENTS.PLAYER_DAMAGED, { hp: 50 });
+    bus.emit(EVENTS.PLAYER_DAMAGED, { hp: 40 });
 
     // 1. Express Lane (+32 moveSpeed per stack)
     pickSpecificChoice(state, (c) => c.type === 'skill' && c.skillId === 'express_lane');
@@ -387,8 +413,9 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
 
     // 2. Thick Apron (+25 maxHp & +25 heal)
     pickSpecificChoice(state, (c) => c.type === 'skill' && c.skillId === 'thick_apron');
-    expect(state.getSnapshot().maxHp).toBe(125);
-    expect(state.getSnapshot().hp).toBe(75);
+    const expectedMaxHp = PLAYER_BASE_STATS.maxHp + SKILLS.thick_apron.maxHpBonus;
+    expect(state.getSnapshot().maxHp).toBe(expectedMaxHp);
+    expect(state.getSnapshot().hp).toBe(65); // 40 + 25
 
     // 3. Overtime Espresso (0.86^stacks cooldownMultiplier)
     pickSpecificChoice(state, (c) => c.type === 'skill' && c.skillId === 'overtime_espresso');
@@ -417,17 +444,21 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
     expect(state.getSnapshot().buffs.clearance_shockwave).toBe(1);
     expect(state.getPlayerCombatStats().clearancePulseStacks).toBe(1);
 
-    // Breakroom Coffee heal (+35 HP clamped to maxHp = 125)
+    // Breakroom Coffee heal (+35 HP clamped to maxHp = 105)
     pickSpecificChoice(state, (c) => c.type === 'heal' && c.id === 'heal_breakroom_coffee');
-    expect(state.getSnapshot().hp).toBe(110); // 75 + 35
+    expect(state.getSnapshot().hp).toBe(100); // 65 + 35
     pickSpecificChoice(state, (c) => c.type === 'heal' && c.id === 'heal_breakroom_coffee');
-    expect(state.getSnapshot().hp).toBe(125); // clamped to maxHp
+    expect(state.getSnapshot().hp).toBe(expectedMaxHp); // clamped to 105
 
-    // Max every single skill stack and confirm 3 distinct fallback choices are still produced
+    // Max every single skill stack and evolve all 4 Tier 2 weapons to Tier 3 Relic,
+    // then confirm 3 distinct heal fallback choices are still produced
     for (const skillId of SKILL_IDS) {
       while (state.getSnapshot().buffs[skillId] < SKILLS[skillId].maxStacks) {
         pickSpecificChoice(state, (c) => c.type === 'skill' && c.skillId === skillId);
       }
+    }
+    for (const w of state.getSnapshot().weapons) {
+      pickSpecificChoice(state, (c) => c.type === 'evolution' && c.weaponId === w.id);
     }
 
     const maxedDraft = state.openDraft({ source: 'level_up' });
@@ -438,8 +469,8 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
 
   it('handles PORTAL_SPAWNED and FLOOR_CHANGED bonuses, healing, and floor credit/xp multipliers', () => {
     const { bus, state, emitted } = createHarness();
-    state.startRun('pricing_gun');
-    bus.emit(EVENTS.PLAYER_DAMAGED, { hp: 88 });
+    startCombatRun(bus, state, 'pricing_gun');
+    bus.emit(EVENTS.PLAYER_DAMAGED, { hp: 68 });
 
     bus.emit(EVENTS.PORTAL_SPAWNED, {
       floorId: 'stockroom',
@@ -469,7 +500,7 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
     expect(snap.floorBadge).toBe('2F • BULK STOCKROOM');
     expect(snap.floorsVisited).toEqual(['main_market', 'stockroom']);
     expect(snap.credits).toBe(30 + PORTAL_CONFIG.arrivalBonusCredits);
-    expect(snap.hp).toBe(100); // 88 + 20 clamped to 100
+    expect(snap.hp).toBe(PLAYER_BASE_STATS.maxHp); // 68 + 20 clamped to 80
     expect(snap.activePortal).toBeNull();
     expect(emitted.some((e) => e.event === EVENTS.PLAYER_STATS_UPDATED)).toBe(true);
     expect(emitted.some((e) => e.event === EVENTS.STATE_CHANGED)).toBe(true);
@@ -497,7 +528,7 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
     state.toggleSfx();
     expect(state.getSnapshot().sfxMuted).toBe(true);
 
-    state.startRun('cart');
+    startCombatRun(bus, state, 'cart');
     bus.emit(EVENTS.LAYOUT_GENERATED, {
       signature: 'aisle-sig-01',
       archetype: 'vertical-aisles',
@@ -544,7 +575,7 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
 
   it('returns deep-cloned snapshots and combat stats so external mutations cannot corrupt state', () => {
     const { bus, state } = createHarness();
-    state.startRun('cart');
+    startCombatRun(bus, state, 'cart');
     bus.emit(EVENTS.LAYOUT_GENERATED, {
       signature: 'sig-99',
       archetype: 'courtyard-islands',
@@ -573,5 +604,133 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
     expect(clean.activeBoss.hp).toBe(500);
     expect(clean.draft.choices[0].title).not.toBe('hacked');
     expect(clean.currentLayoutMeta.shelves[0].x).toBe(10);
+  });
+
+  it('unlocks Tier 3 Relic Evolutions when weapon is Tier 2 + paired skill, preserves rarity, and emits WEAPON_EVOLVED', () => {
+    const { bus, state, emitted } = createHarness();
+    startCombatRun(bus, state, 'cart');
+
+    // Upgrade cart to Tier 2 Rare + acquire Heavy Bumper
+    pickSpecificChoice(state, (c) => c.type === 'tier_upgrade' && c.weaponId === 'cart');
+    pickSpecificChoice(state, (c) => c.type === 'rarity_upgrade' && c.weaponId === 'cart');
+    pickSpecificChoice(state, (c) => c.type === 'skill' && c.skillId === 'heavy_bumper');
+
+    emitted.length = 0;
+    const res = pickSpecificChoice(
+      state,
+      (c) => c.type === 'evolution' && c.weaponId === 'cart'
+    );
+    expect(res.ok).toBe(true);
+    expect(res.choice.title).toBe('Forklift Juggernaut');
+
+    const snap = state.getSnapshot();
+    const cart = snap.weapons.find((w) => w.id === 'cart');
+    expect(cart).toEqual({ id: 'cart', tier: 3, rarity: 'rare' });
+    expect(getWeaponDamage(cart)).toBe(Math.round(18 * 1.5 * 1.35));
+    expect(snap.bestiary.evolutions).toContain('cart');
+
+    const evoEvt = emitted.find((e) => e.event === EVENTS.WEAPON_EVOLVED);
+    expect(evoEvt).toBeTruthy();
+    expect(evoEvt.payload).toMatchObject({
+      weaponId: 'cart',
+      name: 'Forklift Juggernaut',
+      rarity: 'rare',
+      tier: 3,
+    });
+  });
+
+  it('records Shift History (capped at 10), Personal Best records, Bestiary tracking, and persists via localStorage', () => {
+    const store = new Map();
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+      },
+    };
+
+    try {
+      const { bus, state } = createHarness();
+      startCombatRun(bus, state, 'cart');
+
+      bus.emit(EVENTS.WAVE_TICK, { combatTimeElapsed: 112, timeLoopCount: 1, eerieLevel: 3 });
+      simulateEnemyKills(bus, {
+        weeping_mannequin: 2,
+        spill_spitter: 1,
+      });
+      while (state.getSnapshot().phase === 'draft') {
+        state.pickDraftChoice(0);
+      }
+      bus.emit(EVENTS.BOSS_SPAWNED, {
+        id: 'boss_soda_baron',
+        hp: MINI_BOSSES.boss_soda_baron.hp,
+        maxHp: MINI_BOSSES.boss_soda_baron.hp,
+      });
+      bus.emit(EVENTS.BOSS_DEFEATED, { id: 'boss_soda_baron', credits: 55, xp: 10 });
+      while (state.getSnapshot().phase === 'draft') {
+        state.pickDraftChoice(0);
+      }
+      bus.emit(EVENTS.FLOOR_CHANGED, {
+        floorId: 'cold_storage',
+        floorName: STORE_FLOORS.cold_storage.name,
+        floorNumber: 2,
+      });
+      simulateEnemyKills(bus, { frost_crawler: 1 });
+      while (state.getSnapshot().phase === 'draft') {
+        state.pickDraftChoice(0);
+      }
+      bus.emit(EVENTS.PLAYER_DAMAGED, { hp: 0 });
+
+      const overSnap = state.getSnapshot();
+      expect(overSnap.phase).toBe('gameover');
+      expect(overSnap.lastRunNewRecords).toEqual(
+        expect.arrayContaining(['SURVIVAL TIME', 'KILLS', 'TIME LOOP', 'MINI-BOSSES'])
+      );
+      expect(overSnap.shiftHistory).toHaveLength(1);
+      expect(overSnap.shiftHistory[0]).toMatchObject({
+        outcome: 'gameover',
+        starterWeaponId: 'cart',
+        timeSec: 112,
+        loopCount: 2,
+        kills: 4,
+        bossKills: 1,
+        floorCode: 'B1',
+      });
+      expect(overSnap.bestiary.enemies.weeping_mannequin).toEqual({ seen: true, kills: 2 });
+      expect(overSnap.bestiary.enemies.spill_spitter).toEqual({ seen: true, kills: 1 });
+      expect(overSnap.bestiary.enemies.frost_crawler).toEqual({ seen: true, kills: 1 });
+      expect(overSnap.bestiary.bosses.boss_soda_baron).toEqual({ seen: true, kills: 1 });
+      expect(overSnap.bestiary.floors).toEqual(['main_market', 'cold_storage']);
+
+      // Log 11 more runs to confirm shiftHistory caps at 10
+      for (let i = 0; i < 11; i += 1) {
+        startCombatRun(bus, state, 'pricing_gun');
+        bus.emit(EVENTS.WAVE_TICK, { combatTimeElapsed: 8 + i });
+        bus.emit(EVENTS.PLAYER_DAMAGED, { hp: 0 });
+      }
+      expect(state.getSnapshot().shiftHistory).toHaveLength(10);
+      expect(state.getSnapshot().lastRunNewRecords).toEqual([]);
+
+      // Reload into a fresh RunState instance from localStorage
+      const reloaded = new RunState(new EventBus());
+      const reloadSnap = reloaded.getSnapshot();
+      expect(reloadSnap.lifetimeStats.runsCompleted).toBe(12);
+      expect(reloadSnap.shiftHistory).toHaveLength(10);
+      expect(reloadSnap.bestiary.enemies.weeping_mannequin.kills).toBe(2);
+
+      // Full wipe via resetMetaProgress
+      reloaded.resetMetaProgress();
+      const wiped = reloaded.getSnapshot();
+      expect(wiped.shiftHistory).toEqual([]);
+      expect(wiped.bestiary.evolutions).toEqual([]);
+      expect(wiped.lifetimeStats.runsCompleted).toBe(0);
+      expect(wiped.lifetimeStats.bestLoopCount).toBe(0);
+    } finally {
+      if (prevWindow === undefined) {
+        delete globalThis.window;
+      } else {
+        globalThis.window = prevWindow;
+      }
+    }
   });
 });

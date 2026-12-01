@@ -4,8 +4,10 @@ import {
   RARITY_CONFIG,
   SKILLS,
   SKILL_IDS,
+  WEAPONS,
   formatTime,
   getWeaponDisplayName,
+  getWeaponEvolution,
 } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
 
@@ -119,12 +121,50 @@ export class PauseOverlay {
     return weapons
       .map((w) => {
         const rarity = RARITY_CONFIG[w.rarity] || RARITY_CONFIG.common;
-        const badgeCls = w.rarity === 'rare' ? 'ink-badge--foil' : 'ink-badge--yellow';
-        return `<span class="ink-badge ${badgeCls}">${escapeHtml(
-          getWeaponDisplayName(w)
-        )} T${w.tier} · ${rarity.label}</span>`;
+        const isRelic = (w.tier || 1) >= 3;
+        const badgeCls = isRelic
+          ? 'ink-badge--relic'
+          : w.rarity === 'rare'
+            ? 'ink-badge--foil'
+            : 'ink-badge--yellow';
+        const label = isRelic
+          ? `★ ${getWeaponDisplayName(w)} T3 RELIC · ${rarity.label}`
+          : `${getWeaponDisplayName(w)} T${w.tier} · ${rarity.label}`;
+        return `<span class="ink-badge ${badgeCls}">${escapeHtml(label)}</span>`;
       })
       .join('');
+  }
+
+  _renderEvolutionStatus(weapons, buffs) {
+    if (!weapons || weapons.length === 0) {
+      return '<span class="ink-badge ink-badge--newsprint">No weapons equipped</span>';
+    }
+    const chips = [];
+    for (const w of weapons) {
+      const evo = getWeaponEvolution(w.id);
+      if (!evo) continue;
+      if ((w.tier || 1) >= 3) {
+        chips.push(
+          `<span class="ink-badge ink-badge--relic">★ ${escapeHtml(evo.name)} AWAKENED</span>`
+        );
+      } else if (w.tier === 2 && (buffs?.[evo.requiredSkillId] || 0) >= 1) {
+        chips.push(
+          `<span class="ink-badge ink-badge--yellow">⚡ ${escapeHtml(evo.name)} READY IN ROULETTE!</span>`
+        );
+      } else {
+        const t2Name = WEAPONS[w.id]?.tiers?.[2]?.name || w.id;
+        const skillName = SKILLS[evo.requiredSkillId]?.name || evo.requiredSkillId;
+        chips.push(
+          `<span class="ink-badge ink-badge--newsprint">${escapeHtml(t2Name)} + ${escapeHtml(
+            skillName
+          )} → ${escapeHtml(evo.name)}</span>`
+        );
+      }
+    }
+    if (chips.length === 0) {
+      return '<span class="ink-badge ink-badge--newsprint">No Relic Recipes</span>';
+    }
+    return chips.join('');
   }
 
   _renderSkillsBadges(buffs) {
@@ -215,6 +255,9 @@ export class PauseOverlay {
 
     const threat = Number(state.threatRating || 1);
     const clockOutStamps = state.pendingClockOutReward?.total || 0;
+    const weaponsSig = (state.weapons || [])
+      .map((w) => `${w.id}:${w.tier}:${w.rarity}`)
+      .join(',');
     const staticSig = [
       state.runNumber,
       state.pausedFromPhase,
@@ -224,6 +267,8 @@ export class PauseOverlay {
       state.level,
       state.kills,
       state.credits,
+      state.timeLoopCount || 0,
+      weaponsSig,
       threat.toFixed(2),
       clockOutStamps,
     ].join('|');
@@ -258,6 +303,11 @@ export class PauseOverlay {
             <span class="ink-badge ink-badge--yellow">${escapeHtml(
               state.floorBadge || '1F • MAIN MARKET'
             )}</span>
+            ${
+              (state.timeLoopCount || 0) > 0
+                ? `<span class="ink-badge ink-badge--red">TIME LOOP #${state.timeLoopCount + 1}</span>`
+                : ''
+            }
           </div>
         </header>
 
@@ -343,6 +393,10 @@ export class PauseOverlay {
           <div class="pause-summary-row">
             <span class="pause-summary-label">WEAPONS:</span>
             <div class="pause-badge-list">${this._renderWeaponsBadges(state.weapons)}</div>
+          </div>
+          <div class="pause-summary-row">
+            <span class="pause-summary-label">RELICS:</span>
+            <div class="pause-badge-list">${this._renderEvolutionStatus(state.weapons, state.buffs)}</div>
           </div>
           <div class="pause-summary-row">
             <span class="pause-summary-label">SKILLS:</span>

@@ -1,12 +1,15 @@
 import {
+  BESTIARY_ENTRIES,
   ENEMIES,
   MAX_WEAPONS,
   META_UPGRADES,
   META_UPGRADE_IDS,
   PLAYER_BASE_STATS,
   RARITY_CONFIG,
+  SKILLS,
   STARTING_CREDITS,
   WEAPONS,
+  WEAPON_EVOLUTIONS,
   WEAPON_IDS,
   WEAPON_SPRITES,
   computePermanentModifiers,
@@ -16,7 +19,41 @@ import {
 } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
 
-const MENU_ITEMS = ['start', 'loadout_cycle', 'upgrades', 'locker', 'manual', 'audio'];
+const MENU_ITEMS = [
+  'start',
+  'loadout_cycle',
+  'upgrades',
+  'locker',
+  'handbook',
+  'manual',
+  'audio',
+];
+
+const BESTIARY_SPRITES = {
+  expired_can: '/assets/sprites/enemy_expired_can.png',
+  spoiled_soda: '/assets/sprites/enemy_spoiled_soda.png',
+  frozen_meal: '/assets/sprites/enemy_frozen_meal.png',
+  boss_pallet_golem: '/assets/sprites/boss_pallet_golem.png',
+  boss_soda_baron: '/assets/sprites/boss_soda_baron.png',
+  boss_freezer_king: '/assets/sprites/boss_freezer_king.png',
+};
+
+const BESTIARY_SIGILS = {
+  weeping_mannequin: { code: 'WM', accent: '#e2e8f0', bg: '#1e293b' },
+  spill_spitter: { code: 'SP', accent: '#bef264', bg: '#1a2e05' },
+  frost_crawler: { code: 'FC', accent: '#67e8f9', bg: '#083344' },
+  pallet_hauler: { code: 'PH', accent: '#fbbf24', bg: '#451a03' },
+  grease_fiend: { code: 'GF', accent: '#fb923c', bg: '#431407' },
+};
+
+function escapeHtml(text) {
+  return String(text ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
 
 /**
  * Formats a concise range/attack-pattern badge for each starter weapon card.
@@ -89,6 +126,7 @@ export class TitleScreen {
     this.bus = bus;
 
     this.view = 'menu';
+    this._handbookTab = 'records';
     this._preferredView = null;
     this._audioPromptResolved = false;
     this._lastPhase = null;
@@ -150,6 +188,17 @@ export class TitleScreen {
         return;
       }
 
+      const tabBtn = event.target.closest('[data-handbook-tab]');
+      if (tabBtn) {
+        const nextTab = tabBtn.dataset.handbookTab;
+        if (nextTab === 'records' || nextTab === 'bestiary' || nextTab === 'relics') {
+          this._handbookTab = nextTab;
+          this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+          this.render(this.runState.getSnapshot());
+        }
+        return;
+      }
+
       const actionEl = event.target.closest('[data-action]');
       if (!actionEl || actionEl.disabled) return;
 
@@ -201,6 +250,14 @@ export class TitleScreen {
 
       if (action === 'goto-manual') {
         this.view = 'manual';
+        this._mixerOpen = false;
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+        this.render(this.runState.getSnapshot());
+        return;
+      }
+
+      if (action === 'goto-handbook') {
+        this.view = 'handbook';
         this._mixerOpen = false;
         this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
         this.render(this.runState.getSnapshot());
@@ -346,6 +403,11 @@ export class TitleScreen {
           this._mixerOpen = false;
           this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
           this.render(snap);
+        } else if (selectedKey === 'handbook') {
+          this.view = 'handbook';
+          this._mixerOpen = false;
+          this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+          this.render(snap);
         } else if (selectedKey === 'manual') {
           this.view = 'manual';
           this._mixerOpen = false;
@@ -384,6 +446,7 @@ export class TitleScreen {
         if (
           viewName === 'upgrades' ||
           viewName === 'loadout' ||
+          viewName === 'handbook' ||
           viewName === 'manual' ||
           viewName === 'menu'
         ) {
@@ -567,6 +630,12 @@ export class TitleScreen {
       `;
     }).join('');
 
+    const bestiarySeen = BESTIARY_ENTRIES.filter((entry) =>
+      entry.category === 'boss'
+        ? Boolean(state.bestiary?.bosses?.[entry.id]?.seen)
+        : Boolean(state.bestiary?.enemies?.[entry.id]?.seen)
+    ).length;
+
     const recordText =
       lifetime.runsCompleted > 0
         ? `BEST ${formatTime(lifetime.bestTimeSec)} · ${lifetime.runsCompleted} SHIFTS · ★ ${stamps}`
@@ -723,6 +792,17 @@ export class TitleScreen {
               type="button"
               class="mm-strip mm-strip--5${this._focusedMenuIdx === 4 ? ' is-focused' : ''}"
               data-menu-idx="4"
+              data-action="goto-handbook"
+              data-testid="menu-handbook-btn"
+            >
+              <span class="mm-strip-label">SHIFT LOG &amp; BESTIARY</span>
+              <span class="mm-strip-meta">${bestiarySeen}/${BESTIARY_ENTRIES.length}</span>
+            </button>
+
+            <button
+              type="button"
+              class="mm-strip mm-strip--6${this._focusedMenuIdx === 5 ? ' is-focused' : ''}"
+              data-menu-idx="5"
               data-action="goto-manual"
               data-testid="menu-manual-btn"
             >
@@ -732,8 +812,8 @@ export class TitleScreen {
 
             <button
               type="button"
-              class="mm-strip mm-strip--6${this._focusedMenuIdx === 5 ? ' is-focused' : ''}"
-              data-menu-idx="5"
+              class="mm-strip mm-strip--7${this._focusedMenuIdx === 6 ? ' is-focused' : ''}"
+              data-menu-idx="6"
               data-action="toggle-mixer"
               data-testid="menu-mixer-toggle"
             >
@@ -811,18 +891,18 @@ export class TitleScreen {
           <article class="mm-manual-card">
             <h2 class="mm-manual-card-title">01 // WATCH YOUR BLIND SPOT</h2>
             <ul class="mm-manual-list">
-              <li><strong>Shadow Flanking AI:</strong> Expired stock avoids your direct beam and circles around to ambush you from <strong>behind your flashlight</strong>.</li>
-              <li><strong>Keep Sweeping:</strong> Rotate your mouse beam behind you often—enemies approaching in darkness move faster.</li>
-              <li><strong>Controls:</strong> <strong>WASD / Arrows</strong> move, <strong>[M]</strong> toggles Aisle Radar, <strong>[ESC]</strong> pauses, <strong>[1][2][3] / [R]</strong> picks drafts.</li>
+              <li><strong>Shadow Flanking AI:</strong> Expired stock avoids your direct raycasted beam and circles behind you in darkness.</li>
+              <li><strong>Flash Dash [SPACE / SHIFT]:</strong> Burst forward with brief invulnerability and unleash a blinding strobe flare that stuns pursuers and petrifies Mannequins.</li>
+              <li><strong>Controls:</strong> <strong>WASD / Arrows</strong> move (or virtual stick on touch), <strong>[M]</strong> toggles Radar, <strong>[ESC]</strong> pauses, <strong>[1][2][3] / [R]</strong> picks drafts.</li>
             </ul>
           </article>
 
           <article class="mm-manual-card">
-            <h2 class="mm-manual-card-title">02 // SUPPLY CHESTS &amp; FLOORS</h2>
+            <h2 class="mm-manual-card-title">02 // RELIC EVOLUTIONS &amp; FLOORS</h2>
             <ul class="mm-manual-list">
-              <li><strong>Supply Chests:</strong> Look for glowing amber crates down dark aisles (gold diamonds on Radar) for free heals, credits, or bonus upgrade rolls.</li>
-              <li><strong>Tiers vs. Rarity:</strong> Tier 2 transforms weapon behavior; Rare (1.5×) boosts damage only. Both persist independently.</li>
-              <li><strong>Deeper Floors:</strong> Riding Escalators raises rewards—and deepens the store's liminal distortion.</li>
+              <li><strong>Tier 3 Relics:</strong> Max a weapon to <strong>Tier 2</strong> and draft its paired passive skill to unlock its <strong>Awakened Relic Form (+35% DMG)</strong> in Checkout Roulette.</li>
+              <li><strong>Supply Chests:</strong> Follow glowing amber crates (gold diamonds on Radar) for free heals, credits, or bonus upgrade rolls.</li>
+              <li><strong>Deeper Floors:</strong> Escalators warp between Main Market, Cold Storage, Stockroom, and Deli — each with exclusive horrors and higher Time Loop distortion.</li>
             </ul>
           </article>
 
@@ -850,6 +930,20 @@ export class TitleScreen {
                   <span>Bulky aisle blocker · ${ENEMIES.frozen_meal.hp} HP · high knockback resist</span>
                 </div>
               </div>
+              <div class="mm-intel-chip">
+                <span class="mm-intel-sigil" style="--sigil-accent:#e2e8f0;--sigil-bg:#1e293b">WM</span>
+                <div>
+                  <strong>${ENEMIES.weeping_mannequin.name}</strong>
+                  <span>Petrifies in your direct flashlight cone; sprints in darkness · ${ENEMIES.weeping_mannequin.hp} HP</span>
+                </div>
+              </div>
+              <div class="mm-intel-chip">
+                <span class="mm-intel-sigil" style="--sigil-accent:#bef264;--sigil-bg:#1a2e05">SP</span>
+                <div>
+                  <strong>${ENEMIES.spill_spitter.name}</strong>
+                  <span>Keeps mid-range and lobs acid globs leaving toxic puddles · ${ENEMIES.spill_spitter.hp} HP</span>
+                </div>
+              </div>
             </div>
           </article>
         </div>
@@ -863,6 +957,239 @@ export class TitleScreen {
             CLOCK IN WITH ${WEAPONS[this._selectedWeaponId].tiers[1].name.toUpperCase()} →
           </button>
         </footer>
+      </section>
+    `;
+  }
+
+  /**
+   * Renders the dark-terminal Employee Handbook: Shift History, Personal Bests, Bestiary & Relic Recipes.
+   */
+  _renderHandbookView(state) {
+    const lifetime = state.lifetimeStats || {};
+    const history = Array.isArray(state.shiftHistory) ? state.shiftHistory : [];
+    const bestiary = state.bestiary || {};
+    const unlockedEvos = new Set(bestiary.evolutions || []);
+    const activeTab = this._handbookTab || 'records';
+
+    const bestLoopLabel =
+      lifetime.runsCompleted > 0 ? `#${(lifetime.bestLoopCount || 0) + 1}` : '—';
+
+    let bodyHtml = '';
+    if (activeTab === 'records') {
+      const shiftRowsHtml =
+        history.length > 0
+          ? history
+              .map((entry) => {
+                const starterName =
+                  WEAPONS[entry.starterWeaponId]?.tiers?.[1]?.name ||
+                  entry.starterWeaponId ||
+                  'Cart';
+                const outcomeLabel =
+                  entry.outcome === 'clocked_out' ? 'CLOCKED OUT' : 'OVERRUN';
+                const weaponTags = (entry.weapons || [])
+                  .map((w) => {
+                    const name = WEAPONS[w.id]?.tiers?.[w.tier]?.name || w.id;
+                    const cls = (w.tier || 1) >= 3 ? 'ink-badge--relic' : 'ink-badge--newsprint';
+                    return `<span class="ink-badge ${cls}">${escapeHtml(name)} T${w.tier || 1}</span>`;
+                  })
+                  .join('');
+
+                return `
+                  <article class="mm-shift-row">
+                    <div class="mm-shift-main">
+                      <div class="mm-shift-head">
+                        <span class="ink-badge ${
+                          entry.outcome === 'clocked_out' ? 'ink-badge--yellow' : 'ink-badge--red'
+                        }">${outcomeLabel}</span>
+                        <strong>SHIFT #${String(entry.id || 1).padStart(3, '0')}</strong>
+                        <span class="mm-shift-starter">${escapeHtml(starterName)} · ${escapeHtml(
+                          entry.floorCode || '1F'
+                        )}</span>
+                      </div>
+                      <div class="mm-shift-weapons">${weaponTags}</div>
+                    </div>
+                    <div class="mm-shift-metrics">
+                      <span>TIME <strong>${formatTime(entry.timeSec || 0)}</strong></span>
+                      <span>LOOP <strong>#${entry.loopCount || 1}</strong></span>
+                      <span>KILLS <strong>${entry.kills || 0}</strong></span>
+                      <span class="mm-shift-stamps">+${entry.stampsEarned || 0} ★</span>
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')
+          : '<div class="mm-handbook-empty">No shifts logged yet. Clock in and survive to print your first shift receipt!</div>';
+
+      bodyHtml = `
+        <div class="mm-handbook-kpis" data-testid="handbook-kpis">
+          <div class="mm-kpi-box">
+            <span class="mm-kpi-kicker">BEST SURVIVAL</span>
+            <strong class="mm-kpi-val">${formatTime(lifetime.bestTimeSec || 0)}</strong>
+          </div>
+          <div class="mm-kpi-box">
+            <span class="mm-kpi-kicker">MOST KILLS</span>
+            <strong class="mm-kpi-val">${lifetime.bestKills || 0}</strong>
+          </div>
+          <div class="mm-kpi-box">
+            <span class="mm-kpi-kicker">DEEPEST LOOP</span>
+            <strong class="mm-kpi-val">${bestLoopLabel}</strong>
+          </div>
+          <div class="mm-kpi-box">
+            <span class="mm-kpi-kicker">BEST BOSSES</span>
+            <strong class="mm-kpi-val">${lifetime.bestBossKills || 0}</strong>
+          </div>
+          <div class="mm-kpi-box">
+            <span class="mm-kpi-kicker">SHIFTS LOGGED</span>
+            <strong class="mm-kpi-val">${lifetime.runsCompleted || 0}</strong>
+          </div>
+          <div class="mm-kpi-box">
+            <span class="mm-kpi-kicker">LIFETIME KILLS</span>
+            <strong class="mm-kpi-val">${lifetime.totalKills || 0}</strong>
+          </div>
+        </div>
+        <div class="mm-shift-list" data-testid="handbook-shift-list">
+          ${shiftRowsHtml}
+        </div>
+      `;
+    } else if (activeTab === 'bestiary') {
+      const cardsHtml = BESTIARY_ENTRIES.map((entry) => {
+        const record =
+          entry.category === 'boss'
+            ? bestiary.bosses?.[entry.id]
+            : bestiary.enemies?.[entry.id];
+        const discovered = Boolean(record?.seen);
+        const kills = record?.kills || 0;
+        const sprite = BESTIARY_SPRITES[entry.id];
+        const sigil = BESTIARY_SIGILS[entry.id] || {
+          code: '??',
+          accent: '#facc15',
+          bg: '#18181b',
+        };
+        const thumbHtml = sprite
+          ? `<img class="mm-bestiary-sprite" src="${sprite}" alt="${
+              discovered ? escapeHtml(entry.name) : 'Undiscovered threat'
+            }" />`
+          : `<span class="mm-intel-sigil" style="--sigil-accent:${sigil.accent};--sigil-bg:${sigil.bg}">${sigil.code}</span>`;
+
+        return `
+          <article class="mm-bestiary-card${discovered ? '' : ' is-locked'}" data-testid="bestiary-card-${entry.id}">
+            <div class="mm-bestiary-thumb">${thumbHtml}</div>
+            <div class="mm-bestiary-copy">
+              <div class="mm-bestiary-top">
+                <span class="ink-badge ${
+                  entry.category === 'boss' ? 'ink-badge--red' : 'ink-badge--ink'
+                }">${escapeHtml(entry.threat)}</span>
+                <span class="mm-bestiary-floor">${escapeHtml(entry.floorTag)}</span>
+              </div>
+              <h3 class="mm-bestiary-name">${
+                discovered ? escapeHtml(entry.name) : 'REDACTED // UNDISCOVERED'
+              }</h3>
+              <p class="mm-bestiary-tip">${
+                discovered
+                  ? escapeHtml(entry.tip)
+                  : `Encounter this anomaly on ${escapeHtml(entry.floorTag)} to unlock file.`
+              }</p>
+              <span class="mm-bestiary-kills">${
+                discovered ? `Cleared: ${kills}` : 'STATUS: UNSEEN'
+              }</span>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      bodyHtml = `<div class="mm-bestiary-grid" data-testid="handbook-bestiary-grid">${cardsHtml}</div>`;
+    } else {
+      const recipesHtml = WEAPON_IDS.map((weaponId) => {
+        const evo = WEAPON_EVOLUTIONS[weaponId];
+        if (!evo) return '';
+        const weaponDef = WEAPONS[weaponId];
+        const skillDef = SKILLS[evo.requiredSkillId];
+        const unlocked = unlockedEvos.has(weaponId);
+        const sprite = WEAPON_SPRITES[weaponId] || WEAPON_SPRITES.cart;
+
+        return `
+          <article class="mm-relic-card${unlocked ? ' is-unlocked' : ''}" data-testid="relic-recipe-${weaponId}">
+            <div class="mm-relic-card-top">
+              <span class="ink-badge ${unlocked ? 'ink-badge--relic' : 'ink-badge--newsprint'}">${
+                unlocked ? '★ AWAKENED' : 'UNFORGED'
+              }</span>
+              <span class="mm-relic-req">T2 + ${escapeHtml(skillDef?.name || evo.requiredSkillId)}</span>
+            </div>
+            <div class="mm-relic-card-body">
+              <img class="mm-relic-card-sprite" src="${sprite}" alt="${escapeHtml(evo.name)}" />
+              <div>
+                <h3 class="mm-relic-card-title">${escapeHtml(evo.name)}</h3>
+                <span class="mm-relic-card-sub">${escapeHtml(
+                  weaponDef?.tiers?.[2]?.name || weaponId
+                )} → Tier 3 Relic (+35% DMG)</span>
+                <p class="mm-relic-card-desc">${escapeHtml(evo.summary)}</p>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      bodyHtml = `<div class="mm-relic-grid" data-testid="handbook-relic-grid">${recipesHtml}</div>`;
+    }
+
+    return `
+      <div class="mm-ink-backdrop mm-ink-backdrop--deep" aria-hidden="true">
+        <div class="mm-ink-vignette"></div>
+        <div class="mm-live-scanlines"></div>
+      </div>
+      <section class="mm-manual-panel mm-handbook-panel" aria-label="Employee Shift Log and Bestiary">
+        <header class="mm-manual-head">
+          <button
+            type="button"
+            class="mm-ink-util"
+            data-action="back-menu"
+            data-testid="handbook-back-btn"
+          >
+            ← MAIN MENU [ESC]
+          </button>
+          <div class="mm-manual-title-wrap">
+            <span class="mm-manual-kicker">STORE #13 // ARCHIVES &amp; THREAT LOG</span>
+            <h1 class="mm-manual-title">SHIFT LOG &amp; BESTIARY</h1>
+          </div>
+          <span class="mm-stamp-counter">★ ${state.stamps ?? 0} STAMPS</span>
+        </header>
+
+        <nav class="mm-handbook-tabs" role="tablist" aria-label="Handbook Sections">
+          <button
+            type="button"
+            role="tab"
+            class="mm-handbook-tab${activeTab === 'records' ? ' is-active' : ''}"
+            aria-selected="${String(activeTab === 'records')}"
+            data-handbook-tab="records"
+            data-testid="handbook-tab-records"
+          >
+            RECORDS &amp; SHIFTS (${history.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="mm-handbook-tab${activeTab === 'bestiary' ? ' is-active' : ''}"
+            aria-selected="${String(activeTab === 'bestiary')}"
+            data-handbook-tab="bestiary"
+            data-testid="handbook-tab-bestiary"
+          >
+            BESTIARY (${BESTIARY_ENTRIES.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="mm-handbook-tab${activeTab === 'relics' ? ' is-active' : ''}"
+            aria-selected="${String(activeTab === 'relics')}"
+            data-handbook-tab="relics"
+            data-testid="handbook-tab-relics"
+          >
+            RELIC RECIPES (${unlockedEvos.size}/${WEAPON_IDS.length})
+          </button>
+        </nav>
+
+        <div class="mm-handbook-body">
+          ${bodyHtml}
+        </div>
       </section>
     `;
   }
@@ -1160,6 +1487,7 @@ export class TitleScreen {
 
     const sig = [
       this.view,
+      this._handbookTab,
       this._audioPromptResolved,
       this._selectedWeaponId,
       this._mixerOpen,
@@ -1169,6 +1497,10 @@ export class TitleScreen {
       state.stamps,
       upgradesKey,
       state.lifetimeStats?.runsCompleted || 0,
+      state.shiftHistory?.length || 0,
+      Object.keys(state.bestiary?.enemies || {}).length,
+      Object.keys(state.bestiary?.bosses || {}).length,
+      state.bestiary?.evolutions?.length || 0,
     ].join('|');
 
     if (sig !== this._lastRenderSignature || !this.el.parentNode) {
@@ -1177,6 +1509,8 @@ export class TitleScreen {
         this.el.innerHTML = this._renderLoadoutView(state);
       } else if (this.view === 'upgrades') {
         this.el.innerHTML = this._renderUpgradesView(state);
+      } else if (this.view === 'handbook') {
+        this.el.innerHTML = this._renderHandbookView(state);
       } else if (this.view === 'manual') {
         this.el.innerHTML = this._renderManualView();
       } else {

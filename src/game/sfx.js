@@ -44,6 +44,7 @@ export class SfxManager {
     this._ambientNodes = null;
     this._fallbackCtx = null;
     this._onUnlocked = null;
+    this._lastFreezeSfxAt = 0;
   }
 
   /**
@@ -1037,6 +1038,134 @@ export class SfxManager {
       sg.connect(dest);
       slam.start(now + 1.15);
       slam.stop(now + 2.0);
+    } catch {
+      // Ignore
+    }
+  }
+
+  /**
+   * Bright camera-flash capacitor pop + whoosh when triggering Emergency Flash Dash.
+   */
+  playFlareDash(x = DEFAULT_LISTENER_X, listenerX = DEFAULT_LISTENER_X) {
+    const synth = this._prepareSynth(x, listenerX);
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const noiseBuf = this._createNoiseBuffer(ctx, 0.24, false);
+      if (noiseBuf) {
+        const src = ctx.createBufferSource();
+        src.buffer = noiseBuf;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1400, now);
+        bp.frequency.exponentialRampToValueAtTime(420, now + 0.22);
+        bp.Q.setValueAtTime(1.6, now);
+        const ng = ctx.createGain();
+        ng.gain.setValueAtTime(0.0001, now);
+        ng.gain.linearRampToValueAtTime(0.28, now + 0.02);
+        ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.23);
+        src.connect(bp);
+        bp.connect(ng);
+        ng.connect(dest);
+        src.start(now);
+        src.stop(now + 0.24);
+      }
+
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1850, now);
+      osc.frequency.exponentialRampToValueAtTime(640, now + 0.14);
+      g.gain.setValueAtTime(0.22, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.17);
+    } catch {
+      // Ignore
+    }
+  }
+
+  /**
+   * Eerie porcelain lock click when a Weeping Mannequin petrifies in the flashlight beam.
+   */
+  playMannequinFreeze(x = DEFAULT_LISTENER_X, listenerX = DEFAULT_LISTENER_X) {
+    const nowMs = Date.now();
+    if (nowMs - (this._lastFreezeSfxAt || 0) < 280) return;
+    this._lastFreezeSfxAt = nowMs;
+
+    const synth = this._prepareSynth(x, listenerX);
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(980, now);
+      osc.frequency.exponentialRampToValueAtTime(320, now + 0.075);
+      g.gain.setValueAtTime(0.16, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.09);
+    } catch {
+      // Ignore
+    }
+  }
+
+  /**
+   * Wet pressurized hiss when a Spill Spitter launches an acid glob.
+   */
+  playAcidSpit(x = DEFAULT_LISTENER_X, listenerX = DEFAULT_LISTENER_X) {
+    const synth = this._prepareSynth(x, listenerX);
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(160, now + 0.14);
+      g.gain.setValueAtTime(0.14, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.16);
+    } catch {
+      // Ignore
+    }
+  }
+
+  /**
+   * Triumphant metallic brass/chime arpeggio when forging a Tier 3 Relic Evolution.
+   */
+  playEvolutionFanfare() {
+    const synth = this._prepareSynth();
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const notes = [440, 554.37, 659.25, 880, 1108.73];
+      notes.forEach((freq, i) => {
+        const t = now + i * 0.065;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.24, t + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.34);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.36);
+      });
     } catch {
       // Ignore
     }

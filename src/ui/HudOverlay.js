@@ -1,4 +1,5 @@
 import {
+  DASH_FLARE_CONFIG,
   DRAFT_CONFIG,
   RARITY_CONFIG,
   SKILLS,
@@ -59,11 +60,16 @@ export class HudOverlay {
     this._lastBuffsKey = '';
     this._lastSfxMuted = null;
     this._lastBgmMuted = null;
-    this._radarCollapsed = false;
+    this._radarCollapsed =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(max-width: 760px), (pointer: coarse)')?.matches);
+    this._radarBox?.classList.toggle('is-collapsed', this._radarCollapsed);
     this._lastRadarData = null;
     this._toastTimers = new Set();
     this._timeLoopCount = 0;
     this._eerieLevel = 0;
+    this._dashCooldownMs = 0;
+    this._dashCooldownMaxMs = DASH_FLARE_CONFIG.cooldownMs;
     this._anomalyTimerIds = new Set();
 
     this._onSfxClick = () => {
@@ -75,6 +81,11 @@ export class HudOverlay {
     this._onSpinClick = () => {
       if (!this._spinBtn.disabled) {
         this.bus.emit(EVENTS.MANUAL_SPIN_REQUESTED);
+      }
+    };
+    this._onDashClick = () => {
+      if (this._dashCooldownMs <= 0) {
+        this.bus.emit(EVENTS.DASH_FLARE_REQUESTED);
       }
     };
     this._onSkipIntroClick = () => {
@@ -110,10 +121,13 @@ export class HudOverlay {
     this._sfxBtn.addEventListener('click', this._onSfxClick);
     this._bgmBtn.addEventListener('click', this._onBgmClick);
     this._spinBtn.addEventListener('click', this._onSpinClick);
+    this._dashPill?.addEventListener('click', this._onDashClick);
     this._skipIntroBtn.addEventListener('click', this._onSkipIntroClick);
     this._pauseBtn.addEventListener('click', this._onPauseClick);
     this._radarToggleBtn?.addEventListener('click', this._onRadarToggleClick);
-    window.addEventListener('keydown', this._onMapKeyDown);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this._onMapKeyDown);
+    }
 
     this._unsubs = [
       this.bus.on(EVENTS.STATE_CHANGED, (state) => {
@@ -148,6 +162,19 @@ export class HudOverlay {
         if (typeof payload?.eerieLevel === 'number') {
           this._setEerieLevel(payload.eerieLevel);
         }
+        if (typeof payload?.dashCooldownMs === 'number') {
+          this._dashCooldownMs = Math.max(0, payload.dashCooldownMs);
+        }
+        if (typeof payload?.dashCooldownMaxMs === 'number' && payload.dashCooldownMaxMs > 0) {
+          this._dashCooldownMaxMs = payload.dashCooldownMaxMs;
+        }
+        this._syncDashPill();
+      }),
+      this.bus.on(EVENTS.DASH_FLARE_TRIGGERED, (payload) => {
+        const cd = Number(payload?.cooldownMs) || DASH_FLARE_CONFIG.cooldownMs;
+        this._dashCooldownMaxMs = Math.max(1, cd);
+        this._dashCooldownMs = cd;
+        this._syncDashPill();
       }),
       this.bus.on(EVENTS.EERIE_UPDATED, (payload) => {
         if (typeof payload?.loopCount === 'number') {
@@ -161,13 +188,19 @@ export class HudOverlay {
       }),
       this.bus.on(EVENTS.START_NEW_RUN, () => {
         this._timeLoopCount = 0;
+        this._dashCooldownMs = 0;
+        this._dashCooldownMaxMs = DASH_FLARE_CONFIG.cooldownMs;
         this._setEerieLevel(0);
         this._clearTimeAnomaly();
+        this._syncDashPill();
       }),
       this.bus.on(EVENTS.RESET_TO_TITLE, () => {
         this._timeLoopCount = 0;
+        this._dashCooldownMs = 0;
+        this._dashCooldownMaxMs = DASH_FLARE_CONFIG.cooldownMs;
         this._setEerieLevel(0);
         this._clearTimeAnomaly();
+        this._syncDashPill();
       }),
     ];
 
@@ -324,6 +357,19 @@ export class HudOverlay {
 
       <div class="hud-toast-stack" data-hud-toasts aria-live="polite"></div>
 
+      <button
+        type="button"
+        class="hud-dash-pill is-ready"
+        data-action="dash-flare"
+        data-testid="hud-dash-pill"
+        title="Emergency Flash Dash & Strobe Flare [SPACE or SHIFT]"
+        hidden
+      >
+        <span class="hud-dash-fill" data-hud-dash-fill></span>
+        <span class="hud-dash-icon" aria-hidden="true">⚡</span>
+        <span class="hud-dash-label" data-hud-dash-label>FLASH DASH [SPACE]</span>
+      </button>
+
       <section class="hud-radar-box" data-testid="hud-minimap" aria-label="Store Radar Map">
         <header class="hud-radar-head">
           <span class="hud-radar-title">
@@ -428,6 +474,9 @@ export class HudOverlay {
     this._sfxLabel = this.el.querySelector('[data-hud-sfx-label]');
     this._pauseBtn = this.el.querySelector('[data-testid="hud-pause-btn"]');
     this._toastStack = this.el.querySelector('[data-hud-toasts]');
+    this._dashPill = this.el.querySelector('[data-testid="hud-dash-pill"]');
+    this._dashFillEl = this.el.querySelector('[data-hud-dash-fill]');
+    this._dashLabelEl = this.el.querySelector('[data-hud-dash-label]');
     this._radarBox = this.el.querySelector('[data-testid="hud-minimap"]');
     this._radarFloorEl = this.el.querySelector('[data-hud-radar-floor]');
     this._radarToggleBtn = this.el.querySelector('[data-testid="hud-map-toggle"]');
@@ -547,19 +596,21 @@ export class HudOverlay {
       .map((weapon) => {
         const rarityCfg = RARITY_CONFIG[weapon.rarity] || RARITY_CONFIG.common;
         const isRare = weapon.rarity === 'rare';
+        const isRelic = (weapon.tier || 1) >= 3;
         const dmg = Math.round(getWeaponDamage(weapon) * (damageMultiplier || 1));
         const name = getWeaponDisplayName(weapon);
         const spriteSrc = WEAPON_SPRITES[weapon.id] || WEAPON_SPRITES.cart;
         const multLabel = `${rarityCfg.multiplier.toFixed(1)}×`;
+        const tierLabel = isRelic ? 'T3 ★' : `T${weapon.tier}`;
 
         return `
           <div
-            class="hud-gear-slot${isRare ? ' is-rare' : ''}"
+            class="hud-gear-slot${isRare ? ' is-rare' : ''}${isRelic ? ' is-relic' : ''}"
             data-testid="hud-weapon-${weapon.id}"
-            title="${name} · Tier ${weapon.tier} · ${rarityCfg.label} ${multLabel} · ${dmg} DMG"
+            title="${name} · ${isRelic ? 'Tier 3 Relic' : `Tier ${weapon.tier}`} · ${rarityCfg.label} ${multLabel} · ${dmg} DMG"
           >
             <img class="hud-gear-sprite" src="${spriteSrc}" alt="${name}" />
-            <span class="hud-gear-tier">T${weapon.tier}</span>
+            <span class="hud-gear-tier">${tierLabel}</span>
             <span class="hud-gear-mult${isRare ? ' is-rare' : ''}">${multLabel}</span>
             <span class="hud-gear-dmg">${dmg} DMG</span>
           </div>
@@ -639,6 +690,9 @@ export class HudOverlay {
       state.phase === 'paused';
     if (!isIntro && !isActiveOverlay) {
       this._resetVignette();
+      if (this._dashPill) {
+        this._dashPill.hidden = true;
+      }
       if (this._radarBox) {
         this._radarBox.hidden = true;
       }
@@ -662,6 +716,9 @@ export class HudOverlay {
       this._cinemaEl.hidden = !isIntro;
     }
     this._skipIntroBtn.hidden = !isIntro;
+    if (this._dashPill) {
+      this._dashPill.hidden = isIntro || state.phase !== 'combat';
+    }
     if (this._radarBox) {
       this._radarBox.hidden = isIntro || state.phase === 'draft';
     }
@@ -670,6 +727,7 @@ export class HudOverlay {
       this._resetVignette();
       return;
     }
+    this._syncDashPill();
 
     const floorDef = STORE_FLOORS[state.floorId] || STORE_FLOORS.main_market;
     this._badgeEl.style.setProperty('--floor-accent', floorDef.accent);
@@ -758,6 +816,26 @@ export class HudOverlay {
       this._sfxLabel.textContent = isSfxMuted ? 'OFF' : 'ON';
       this._sfxBtn.classList.toggle('is-muted', isSfxMuted);
       this._sfxBtn.setAttribute('aria-pressed', String(isSfxMuted));
+    }
+  }
+
+  _syncDashPill() {
+    if (!this._dashPill) return;
+    const maxMs = Math.max(1, this._dashCooldownMaxMs || DASH_FLARE_CONFIG.cooldownMs);
+    const cdMs = Math.max(0, this._dashCooldownMs || 0);
+    const ready = cdMs <= 0;
+    const pct = ready ? 100 : Math.max(0, Math.min(100, ((maxMs - cdMs) / maxMs) * 100));
+
+    this._dashPill.classList.toggle('is-ready', ready);
+    this._dashPill.disabled = !ready;
+    this._dashPill.style.setProperty('--dash-pct', `${pct.toFixed(1)}%`);
+    if (this._dashFillEl) {
+      this._dashFillEl.style.width = `${pct.toFixed(1)}%`;
+    }
+    if (this._dashLabelEl) {
+      this._dashLabelEl.textContent = ready
+        ? 'FLASH DASH [SPACE]'
+        : `DASH ${(cdMs / 1000).toFixed(1)}s`;
     }
   }
 
@@ -989,10 +1067,27 @@ export class HudOverlay {
         const en = data.enemies[i];
         const ex = cx + (en.x - data.playerX) * scale;
         const ey = cy + (en.y - data.playerY) * scale;
-        ctx.fillStyle =
-          en.t === 's' ? '#f87171' : en.t === 'f' ? '#67e8f9' : '#a3e635';
+        let dotColor = '#a3e635';
+        let dotR = 2.2;
+        if (en.t === 'weeping_mannequin') {
+          dotColor = '#f8fafc';
+          dotR = 2.7;
+        } else if (en.t === 'spill_spitter') {
+          dotColor = '#bef264';
+          dotR = 2.4;
+        } else if (en.t === 'frost_crawler' || en.t === 'frozen_meal' || en.t === 'f') {
+          dotColor = '#67e8f9';
+        } else if (en.t === 'pallet_hauler') {
+          dotColor = '#fbbf24';
+          dotR = 2.8;
+        } else if (en.t === 'grease_fiend') {
+          dotColor = '#fb923c';
+        } else if (en.t === 'spoiled_soda' || en.t === 's') {
+          dotColor = '#f87171';
+        }
+        ctx.fillStyle = dotColor;
         ctx.beginPath();
-        ctx.arc(ex, ey, 2.2, 0, Math.PI * 2);
+        ctx.arc(ex, ey, dotR, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -1071,10 +1166,13 @@ export class HudOverlay {
     this._sfxBtn.removeEventListener('click', this._onSfxClick);
     this._bgmBtn.removeEventListener('click', this._onBgmClick);
     this._spinBtn.removeEventListener('click', this._onSpinClick);
+    this._dashPill?.removeEventListener('click', this._onDashClick);
     this._skipIntroBtn.removeEventListener('click', this._onSkipIntroClick);
     this._pauseBtn.removeEventListener('click', this._onPauseClick);
     this._radarToggleBtn?.removeEventListener('click', this._onRadarToggleClick);
-    window.removeEventListener('keydown', this._onMapKeyDown);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this._onMapKeyDown);
+    }
     this.el.remove();
   }
 }
