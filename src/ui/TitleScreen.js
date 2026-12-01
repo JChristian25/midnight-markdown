@@ -1,11 +1,17 @@
 import {
   DRAFT_CONFIG,
   MAX_WEAPONS,
+  META_UPGRADES,
+  META_UPGRADE_IDS,
+  PLAYER_BASE_STATS,
   RARITY_CONFIG,
   STARTING_CREDITS,
   WEAPONS,
   WEAPON_IDS,
   WEAPON_SPRITES,
+  computePermanentModifiers,
+  formatTime,
+  getMetaUpgradeCost,
   getWeaponDamage,
 } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
@@ -27,9 +33,49 @@ function formatRangeLabel(weaponDef) {
   return `${weaponDef.range}px auto-aim`;
 }
 
+function formatUpgradeStatPreview(id, rank) {
+  const def = META_UPGRADES[id];
+  const nextRank = Math.min(def.maxRank, rank + 1);
+  if (id === 'iron_apron') {
+    return `+${rank * def.maxHpPerRank} → +${nextRank * def.maxHpPerRank} Max HP`;
+  }
+  if (id === 'non_slip_treads') {
+    return `+${rank * def.moveSpeedPerRank} → +${nextRank * def.moveSpeedPerRank} SPD`;
+  }
+  if (id === 'scanner_calibration') {
+    return `+${Math.round(rank * def.damageMultPerRank * 100)}% → +${Math.round(nextRank * def.damageMultPerRank * 100)}% DMG`;
+  }
+  if (id === 'caffeine_iv') {
+    const cur = Math.round((1 - Math.pow(def.cooldownMultPerRank, rank)) * 100);
+    const nxt = Math.round((1 - Math.pow(def.cooldownMultPerRank, nextRank)) * 100);
+    return `-${cur}% → -${nxt}% CD`;
+  }
+  if (id === 'employee_discount') {
+    return `+${rank * def.startCreditsPerRank}cr / +${rank * 10}% → +${nextRank * def.startCreditsPerRank}cr / +${nextRank * 10}%`;
+  }
+  const curRegen = (rank * def.regenPerRank).toFixed(1);
+  const nxtRegen = (nextRank * def.regenPerRank).toFixed(1);
+  return `${curRegen} → ${nxtRegen} HP/s`;
+}
+
+function formatUpgradeMaxPreview(id, rank) {
+  const def = META_UPGRADES[id];
+  if (id === 'iron_apron') return `+${rank * def.maxHpPerRank} Max HP`;
+  if (id === 'non_slip_treads') return `+${rank * def.moveSpeedPerRank} Move Speed`;
+  if (id === 'scanner_calibration') return `+${Math.round(rank * def.damageMultPerRank * 100)}% Base DMG`;
+  if (id === 'caffeine_iv') {
+    return `-${Math.round((1 - Math.pow(def.cooldownMultPerRank, rank)) * 100)}% Cooldowns`;
+  }
+  if (id === 'employee_discount') {
+    return `+${rank * def.startCreditsPerRank} Start cr · +${rank * 10}% CR/XP`;
+  }
+  return `+${(rank * def.regenPerRank).toFixed(1)} HP/s · +${rank * 8}% KB`;
+}
+
 /**
- * Renders the Midnight Markdown dedicated Main Menu (with BGM/SFX hardware deck)
- * and the 5-Weapon Starter Locker hangtag picker.
+ * Renders the Midnight Markdown dedicated Main Menu (with BGM/SFX hardware deck &
+ * Shift Stamps wallet), the 6-Perk Night-Shift Permanent Upgrades screen, and the
+ * 5-Weapon Starter Locker hangtag picker.
  */
 export class TitleScreen {
   /**
@@ -41,6 +87,8 @@ export class TitleScreen {
     this.bus = bus;
 
     this.view = 'menu';
+    this._preferredView = null;
+    this._audioPromptResolved = false;
     this._lastPhase = null;
     this._lastRenderSignature = '';
 
@@ -58,12 +106,42 @@ export class TitleScreen {
         return;
       }
 
+      const upgradeBtn = event.target.closest('[data-upgrade-id]');
+      if (upgradeBtn && !upgradeBtn.disabled) {
+        const upgradeId = upgradeBtn.dataset.upgradeId;
+        if (upgradeId) {
+          this.runState.buyMetaUpgrade(upgradeId);
+        }
+        return;
+      }
+
       const actionEl = event.target.closest('[data-action]');
-      if (!actionEl) return;
+      if (!actionEl || actionEl.disabled) return;
 
       const action = actionEl.dataset.action;
+      if (action === 'prompt-enable-audio') {
+        this._audioPromptResolved = true;
+        this.runState.enableAudioFromPrompt();
+        this.render(this.runState.getSnapshot());
+        return;
+      }
+
+      if (action === 'prompt-mute-audio') {
+        this._audioPromptResolved = true;
+        this.runState.muteAudioFromPrompt();
+        this.render(this.runState.getSnapshot());
+        return;
+      }
+
       if (action === 'goto-loadout') {
         this.view = 'loadout';
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+        this.render(this.runState.getSnapshot());
+        return;
+      }
+
+      if (action === 'goto-upgrades') {
+        this.view = 'upgrades';
         this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
         this.render(this.runState.getSnapshot());
         return;
@@ -76,6 +154,11 @@ export class TitleScreen {
         return;
       }
 
+      if (action === 'refund-upgrades') {
+        this.runState.refundMetaUpgrades();
+        return;
+      }
+
       if (action === 'toggle-bgm') {
         this.runState.toggleBgm();
         return;
@@ -85,27 +168,85 @@ export class TitleScreen {
         this.runState.toggleSfx();
       }
     };
-    this.el.addEventListener('click', this._onClick);
 
-    this._unsub = this.bus.on(EVENTS.STATE_CHANGED, (state) => {
-      this.render(state);
-    });
+    this._onInput = (event) => {
+      const slider = event.target.closest('[data-menu-volume]');
+      if (!slider) return;
+      const target = slider.dataset.menuVolume;
+      const pct = Math.max(0, Math.min(100, Number(slider.value) || 0));
+      if (target === 'bgm') {
+        this.runState.setBgmVolume(pct / 100);
+      } else if (target === 'sfx') {
+        this.runState.setSfxVolume(pct / 100);
+      }
+    };
+
+    this._onKeyDown = (event) => {
+      if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      const snap = this.runState.getSnapshot();
+      if (snap.phase !== 'title') return;
+
+      if (!this._audioPromptResolved) {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          this._audioPromptResolved = true;
+          this.runState.enableAudioFromPrompt();
+          this.render(this.runState.getSnapshot());
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          this._audioPromptResolved = true;
+          this.runState.muteAudioFromPrompt();
+          this.render(this.runState.getSnapshot());
+        }
+        return;
+      }
+
+      if (event.key !== 'Escape') return;
+      if (this.view !== 'menu') {
+        event.preventDefault();
+        this.view = 'menu';
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+        this.render(snap);
+      }
+    };
+
+    this.el.addEventListener('click', this._onClick);
+    this.el.addEventListener('input', this._onInput);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this._onKeyDown);
+    }
+
+    this._unsubs = [
+      this.bus.on(EVENTS.STATE_CHANGED, (state) => {
+        this.render(state);
+      }),
+      this.bus.on('ui:title_view', (viewName) => {
+        if (viewName === 'upgrades' || viewName === 'loadout' || viewName === 'menu') {
+          this._preferredView = viewName;
+        }
+      }),
+    ];
 
     this.render(this.runState.getSnapshot());
   }
 
   /**
    * Builds a hangtag starter weapon card with sprite artwork, $0.00 FREE stamp,
-   * Tier 1 baseline stats, and Tier 2 evolve preview.
+   * Tier 1 stats (reflecting permanent damage/cooldown bonuses), and Tier 2 evolve preview.
    * @param {string} weaponId
+   * @param {object} permMods
    */
-  _renderStarterCard(weaponId) {
+  _renderStarterCard(weaponId, permMods) {
     const weaponDef = WEAPONS[weaponId];
     const tier1 = weaponDef.tiers[1];
     const tier2 = weaponDef.tiers[2];
     const common = RARITY_CONFIG.common;
-    const baseDamage = getWeaponDamage({ id: weaponId, tier: 1, rarity: 'common' });
-    const cooldownSec = (weaponDef.cooldownMs / 1000).toFixed(2);
+    const rawDamage = getWeaponDamage({ id: weaponId, tier: 1, rarity: 'common' });
+    const boostedDamage = Math.round(rawDamage * (permMods?.damageMult || 1));
+    const cooldownSec = (
+      (weaponDef.cooldownMs * (permMods?.cooldownMult || 1)) /
+      1000
+    ).toFixed(2);
     const rangeLabel = formatRangeLabel(weaponDef);
     const spriteSrc = WEAPON_SPRITES[weaponId] || WEAPON_SPRITES.cart;
 
@@ -125,7 +266,7 @@ export class TitleScreen {
             <h2 class="hangtag-title">${tier1.name}</h2>
             <p class="hangtag-desc">${tier1.summary}</p>
             <div class="hangtag-stats-row">
-              <span class="ink-badge ink-badge--yellow">${baseDamage} DMG</span>
+              <span class="ink-badge ink-badge--yellow">${boostedDamage} DMG</span>
               <span class="ink-badge ink-badge--ink">${cooldownSec}s · ${rangeLabel}</span>
             </div>
           </div>
@@ -149,22 +290,33 @@ export class TitleScreen {
   }
 
   /**
-   * Renders the dedicated Main Menu view with marquee, audio deck, Play CTA, and feature chips.
+   * Renders the dedicated Main Menu view with marquee, Permanent Upgrades entry,
+   * Shift Stamps ledger, audio deck + volume sliders, Play CTA, and feature chips.
    */
   _renderMenuView(state) {
     const bgmOn = !state.bgmMuted;
     const sfxOn = !state.sfxMuted;
+    const bgmPct = Math.round((state.bgmVolume ?? 0.72) * 100);
+    const sfxPct = Math.round((state.sfxVolume ?? 0.85) * 100);
+    const stamps = state.stamps ?? 0;
+    const permMods = state.permMods || computePermanentModifiers(state.metaUpgrades);
+    const lifetime = state.lifetimeStats || {};
     const sfxIcon = sfxOn
       ? '/assets/sprites/icon_audio_on.png'
       : '/assets/sprites/icon_audio_off.png';
+
+    const bestText =
+      lifetime.runsCompleted > 0
+        ? `BEST ${formatTime(lifetime.bestTimeSec)} · ${lifetime.runsCompleted} SHIFTS · PERKS ${permMods.totalRanks}/${permMods.maxTotalRanks}`
+        : 'FIRST SHIFT WARNING: STOCKROOM HORDE IS UNFORGIVING — EARN ★ STAMPS TO UPGRADE!';
 
     return `
       <section class="flyer-panel flyer-panel--menu" aria-label="Midnight Markdown Main Menu">
         <header class="flyer-masthead menu-masthead">
           <div class="flyer-clearance-strip">
             <span class="sticker-badge sticker-badge--slant">NIGHT SHIFT OPEN</span>
-            <span class="flyer-strip-text">MIDNIGHT MARKDOWN • 24H MARKET SURVIVAL</span>
-            <span class="ink-badge ink-badge--red">DOORBUSTER</span>
+            <span class="flyer-strip-text">MIDNIGHT MARKDOWN • ADAPTIVE SURVIVAL</span>
+            <span class="ink-badge ink-badge--red">★ ${stamps} STAMPS</span>
           </div>
 
           <div class="flyer-title-row menu-title-row">
@@ -173,14 +325,12 @@ export class TitleScreen {
           </div>
 
           <p class="menu-tagline">
-            Shop the bright aisles before midnight… survive when the power cuts out.
+            Survive the midnight blackout, earn Shift Stamps every run, and brace as the aisle horde adapts to your strength.
           </p>
 
-          <div class="menu-features-strip" aria-label="Game Highlights">
-            <span class="menu-feature-chip">Infinite Procedural Store</span>
-            <span class="menu-feature-chip">Lights-Out &amp; Flashlight</span>
-            <span class="menu-feature-chip">5 Supermarket Weapons</span>
-            <span class="menu-feature-chip">Escalator Floors &amp; Bosses</span>
+          <div class="menu-stamps-bar">
+            <span class="menu-stamps-pill">★ WALLET: <strong>${stamps} SHIFT STAMPS</strong></span>
+            <span class="menu-record-text">${bestText}</span>
           </div>
         </header>
 
@@ -194,7 +344,15 @@ export class TitleScreen {
             >
               START SHIFT • PLAY
             </button>
-            <span class="menu-cta-sub">Clock in &amp; choose from 5 supermarket weapons in the Starter Locker</span>
+            <button
+              type="button"
+              class="tk-btn tk-btn--green menu-upgrades-btn"
+              data-action="goto-upgrades"
+              data-testid="menu-upgrades-btn"
+            >
+              PERMANENT UPGRADES (★ ${stamps} STAMPS)
+            </button>
+            <span class="menu-cta-sub">Choose from 5 starter weapons or invest Shift Stamps in permanent perks</span>
           </div>
 
           <div class="menu-audio-deck" aria-label="Store Audio Console">
@@ -203,33 +361,63 @@ export class TitleScreen {
               <span class="menu-audio-deck-status">${bgmOn ? 'BROADCASTING' : 'PA STANDBY'}</span>
             </div>
             <div class="menu-audio-buttons">
-              <button
-                type="button"
-                class="menu-audio-btn menu-audio-btn--bgm${bgmOn ? ' is-active' : ' is-muted'}"
-                data-action="toggle-bgm"
-                data-testid="menu-bgm-toggle"
-                aria-pressed="${String(!bgmOn)}"
-              >
-                <span class="menu-audio-btn-top">
-                  <span class="menu-audio-main">♫ BGM: ${bgmOn ? 'ON' : 'OFF'}</span>
-                  <span class="menu-muzak-tag${bgmOn ? ' is-pulsing' : ''}">AISLE 9 MUZAK</span>
-                </span>
-                <span class="menu-audio-hint">${bgmOn ? 'Late-night store radio live' : 'Background music muted'}</span>
-              </button>
+              <div class="menu-audio-card${bgmOn ? ' is-active' : ' is-muted'}">
+                <button
+                  type="button"
+                  class="menu-audio-btn menu-audio-btn--bgm${bgmOn ? ' is-active' : ' is-muted'}"
+                  data-action="toggle-bgm"
+                  data-testid="menu-bgm-toggle"
+                  aria-pressed="${String(!bgmOn)}"
+                >
+                  <span class="menu-audio-btn-top">
+                    <span class="menu-audio-main">♫ BGM: ${bgmOn ? 'ON' : 'OFF'}</span>
+                    <span class="menu-muzak-tag${bgmOn ? ' is-pulsing' : ''}">8BIT BOSSA</span>
+                  </span>
+                  <span class="menu-audio-hint">${bgmOn ? 'Store & combat soundtrack' : 'Music muted'}</span>
+                </button>
+                <div class="menu-vol-row">
+                  <input
+                    type="range"
+                    class="menu-vol-slider"
+                    min="0"
+                    max="100"
+                    value="${bgmPct}"
+                    data-menu-volume="bgm"
+                    data-testid="menu-bgm-volume"
+                    aria-label="BGM Volume"
+                  />
+                  <span class="menu-vol-pct" data-menu-bgm-pct>${bgmPct}%</span>
+                </div>
+              </div>
 
-              <button
-                type="button"
-                class="menu-audio-btn menu-audio-btn--sfx${sfxOn ? ' is-active' : ' is-muted'}"
-                data-action="toggle-sfx"
-                data-testid="menu-sfx-toggle"
-                aria-pressed="${String(!sfxOn)}"
-              >
-                <span class="menu-audio-btn-top">
-                  <img class="menu-sfx-icon" src="${sfxIcon}" alt="" aria-hidden="true" />
-                  <span class="menu-audio-main">SFX: ${sfxOn ? 'ON' : 'OFF'}</span>
-                </span>
-                <span class="menu-audio-hint">${sfxOn ? 'Register & combat SFX active' : 'Sound effects muted'}</span>
-              </button>
+              <div class="menu-audio-card${sfxOn ? ' is-active' : ' is-muted'}">
+                <button
+                  type="button"
+                  class="menu-audio-btn menu-audio-btn--sfx${sfxOn ? ' is-active' : ' is-muted'}"
+                  data-action="toggle-sfx"
+                  data-testid="menu-sfx-toggle"
+                  aria-pressed="${String(!sfxOn)}"
+                >
+                  <span class="menu-audio-btn-top">
+                    <img class="menu-sfx-icon" src="${sfxIcon}" alt="" aria-hidden="true" />
+                    <span class="menu-audio-main">SFX: ${sfxOn ? 'ON' : 'OFF'}</span>
+                  </span>
+                  <span class="menu-audio-hint">${sfxOn ? 'Register & combat SFX' : 'Effects muted'}</span>
+                </button>
+                <div class="menu-vol-row">
+                  <input
+                    type="range"
+                    class="menu-vol-slider"
+                    min="0"
+                    max="100"
+                    value="${sfxPct}"
+                    data-menu-volume="sfx"
+                    data-testid="menu-sfx-volume"
+                    aria-label="SFX Volume"
+                  />
+                  <span class="menu-vol-pct" data-menu-sfx-pct>${sfxPct}%</span>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -248,10 +436,10 @@ export class TitleScreen {
           </div>
 
           <div class="flyer-meta-pills">
-            <span class="controls-chip">INTRO SKIP: <strong>[SPACE]</strong></span>
-            <span class="controls-chip">SLOT DRAFT: <strong>[1][2][3] · [R]</strong></span>
+            <span class="controls-chip">PAUSE: <strong>[ESC]</strong></span>
+            <span class="controls-chip">DRAFT: <strong>[1][2][3] · [R]</strong></span>
             <span class="controls-chip">SPIN: <strong>${DRAFT_CONFIG.manualSpinCost} cr</strong></span>
-            <span class="controls-chip controls-chip--yellow">START: <strong>${STARTING_CREDITS} cr</strong></span>
+            <span class="controls-chip controls-chip--yellow">START: <strong>${STARTING_CREDITS + permMods.startingCreditsBonus} cr</strong></span>
           </div>
         </footer>
       </section>
@@ -259,12 +447,130 @@ export class TitleScreen {
   }
 
   /**
-   * Renders the 5-Weapon Starter Locker view with compact audio controls and back button.
+   * Renders the Permanent Night-Shift Upgrades locker view.
+   */
+  _renderUpgradesView(state) {
+    const stamps = state.stamps ?? 0;
+    const metaUpgrades = state.metaUpgrades || {};
+    const permMods = state.permMods || computePermanentModifiers(metaUpgrades);
+    const hasInvested = permMods.totalRanks > 0;
+
+    const cardsHtml = META_UPGRADE_IDS.map((id) => {
+      const def = META_UPGRADES[id];
+      const rank = metaUpgrades[id] || 0;
+      const isMax = rank >= def.maxRank;
+      const cost = getMetaUpgradeCost(id, rank);
+      const canAfford = !isMax && cost !== null && stamps >= cost;
+
+      const pips = Array.from({ length: def.maxRank }, (_, i) =>
+        `<span class="upgrade-pip${i < rank ? ' is-filled' : ''}"></span>`
+      ).join('');
+
+      const statPreview = isMax
+        ? formatUpgradeMaxPreview(id, rank)
+        : formatUpgradeStatPreview(id, rank);
+
+      const btnLabel = isMax
+        ? 'MAX RANK'
+        : canAfford
+          ? `Upgrade (★ ${cost})`
+          : `Need ★ ${cost}`;
+
+      return `
+        <article class="upgrade-card${isMax ? ' is-maxed' : ''}" data-testid="upgrade-card-${id}">
+          <div class="upgrade-card-top">
+            <span class="ink-badge ink-badge--ink">${def.badge}</span>
+            <div class="upgrade-pips" aria-label="Rank ${rank} of ${def.maxRank}">
+              ${pips}
+              <span class="upgrade-rank-num">${rank}/${def.maxRank}</span>
+            </div>
+          </div>
+          <div class="upgrade-card-body">
+            <h2 class="upgrade-title">${def.name}</h2>
+            <p class="upgrade-desc">${def.description}</p>
+            <div class="upgrade-stat-pill">${statPreview}</div>
+          </div>
+          <button
+            type="button"
+            class="tk-btn ${isMax ? 'tk-btn--paper' : canAfford ? 'tk-btn--yellow' : 'tk-btn--paper'} upgrade-buy-btn"
+            data-upgrade-id="${id}"
+            data-testid="buy-upgrade-${id}"
+            ${canAfford ? '' : 'disabled'}
+          >
+            ${btnLabel}
+          </button>
+        </article>
+      `;
+    }).join('');
+
+    const baseHp = PLAYER_BASE_STATS.maxHp + permMods.maxHpBonus;
+    const baseSpd = PLAYER_BASE_STATS.moveSpeed + permMods.moveSpeedBonus;
+    const baseDmgPct = Math.round(permMods.damageMult * 100);
+    const startCreds = STARTING_CREDITS + permMods.startingCreditsBonus;
+
+    return `
+      <section class="flyer-panel flyer-panel--upgrades" aria-label="Permanent Upgrades Locker">
+        <header class="loadout-topbar">
+          <button
+            type="button"
+            class="tk-btn tk-btn--paper loadout-back-btn"
+            data-action="back-menu"
+            data-testid="upgrades-back-btn"
+          >
+            ← Main Menu [ESC]
+          </button>
+
+          <div class="loadout-title-group">
+            <span class="ink-badge ink-badge--green">NIGHT-SHIFT BENEFITS</span>
+            <h1 class="loadout-heading">PERMANENT UPGRADES</h1>
+          </div>
+
+          <div class="upgrades-wallet-group">
+            <span class="upgrades-wallet-led" data-testid="upgrades-stamps-wallet">★ ${stamps} STAMPS</span>
+            <button
+              type="button"
+              class="tk-btn tk-btn--paper upgrades-refund-btn"
+              data-action="refund-upgrades"
+              data-testid="refund-upgrades-btn"
+              ${hasInvested ? '' : 'disabled'}
+              title="Refund all spent Shift Stamps to try another build"
+            >
+              Refund All
+            </button>
+          </div>
+        </header>
+
+        <div class="upgrades-grid">
+          ${cardsHtml}
+        </div>
+
+        <footer class="flyer-controls-strip flyer-controls-strip--compact">
+          <div class="flyer-meta-pills">
+            <span class="controls-chip">START HP: <strong>${baseHp}</strong></span>
+            <span class="controls-chip">SPEED: <strong>${baseSpd}</strong></span>
+            <span class="controls-chip">DMG: <strong>${baseDmgPct}%</strong></span>
+            <span class="controls-chip">REGEN: <strong>${permMods.hpRegenPerSec.toFixed(1)}/s</strong></span>
+            <span class="controls-chip controls-chip--yellow">START: <strong>${startCreds} cr</strong></span>
+          </div>
+          <span class="upgrades-adapt-note">
+            Higher rank slightly raises starting Threat, while keeping you much stronger!
+          </span>
+        </footer>
+      </section>
+    `;
+  }
+
+  /**
+   * Renders the 5-Weapon Starter Locker view with boosted starter stats and audio pills.
    */
   _renderLoadoutView(state) {
     const bgmOn = !state.bgmMuted;
     const sfxOn = !state.sfxMuted;
-    const cardsHtml = WEAPON_IDS.map((id) => this._renderStarterCard(id)).join('');
+    const permMods = state.permMods || computePermanentModifiers(state.metaUpgrades);
+    const cardsHtml = WEAPON_IDS.map((id) => this._renderStarterCard(id, permMods)).join('');
+    const startHp = PLAYER_BASE_STATS.maxHp + permMods.maxHpBonus;
+    const startSpeed = PLAYER_BASE_STATS.moveSpeed + permMods.moveSpeedBonus;
+    const startCredits = STARTING_CREDITS + permMods.startingCreditsBonus;
 
     return `
       <section class="flyer-panel flyer-panel--loadout" aria-label="5-Weapon Starter Locker">
@@ -319,15 +625,72 @@ export class TitleScreen {
               <img class="keycap-img" src="/assets/sprites/key_s.png" alt="S" />
               <img class="keycap-img" src="/assets/sprites/key_d.png" alt="D" />
             </span>
-            <span class="controls-text"><strong>1-CLICK DEPLOY</strong> · Unlock up to <strong>${MAX_WEAPONS} weapons</strong> via Checkout Roulette</span>
+            <span class="controls-text"><strong>1-CLICK DEPLOY</strong> · Unlock up to <strong>${MAX_WEAPONS} weapons</strong> · <strong>[ESC]</strong> Pause</span>
           </div>
 
           <div class="flyer-meta-pills">
-            <span class="controls-chip">SPIN: <strong>${DRAFT_CONFIG.manualSpinCost} cr</strong></span>
-            <span class="controls-chip controls-chip--yellow">START: <strong>${STARTING_CREDITS} cr</strong></span>
+            <span class="controls-chip">SHIFT HP: <strong>${startHp}</strong></span>
+            <span class="controls-chip">SPD: <strong>${startSpeed}</strong></span>
+            <span class="controls-chip controls-chip--yellow">START: <strong>${startCredits} cr</strong></span>
           </div>
         </footer>
       </section>
+    `;
+  }
+
+  _syncMenuVolumeLabels(state) {
+    const bgmPct = Math.round((state.bgmVolume ?? 0.72) * 100);
+    const sfxPct = Math.round((state.sfxVolume ?? 0.85) * 100);
+    const bgmPctEl = this.el.querySelector('[data-menu-bgm-pct]');
+    const sfxPctEl = this.el.querySelector('[data-menu-sfx-pct]');
+    if (bgmPctEl) bgmPctEl.textContent = `${bgmPct}%`;
+    if (sfxPctEl) sfxPctEl.textContent = `${sfxPct}%`;
+
+    const bgmSlider = this.el.querySelector('[data-menu-volume="bgm"]');
+    if (bgmSlider && document.activeElement !== bgmSlider) {
+      bgmSlider.value = String(bgmPct);
+    }
+    const sfxSlider = this.el.querySelector('[data-menu-volume="sfx"]');
+    if (sfxSlider && document.activeElement !== sfxSlider) {
+      sfxSlider.value = String(sfxPct);
+    }
+  }
+
+  _renderAudioGateModal() {
+    return `
+      <div class="audio-gate-backdrop" data-testid="audio-prompt-modal" role="dialog" aria-modal="true" aria-label="Enable Store Audio">
+        <div class="audio-gate-card">
+          <div class="audio-gate-top">
+            <span class="register-tag">PA SYSTEM READY</span>
+            <span class="ink-badge ink-badge--red">24H RADIO</span>
+          </div>
+          <div class="audio-gate-icon-row">
+            <span class="audio-gate-note" aria-hidden="true">♫</span>
+            <h2 class="audio-gate-title">ENABLE STORE MUSIC &amp; SFX?</h2>
+          </div>
+          <p class="audio-gate-copy">
+            Click below to activate the late-night supermarket BGM soundtrack and spatial combat audio.
+          </p>
+          <div class="audio-gate-actions">
+            <button
+              type="button"
+              class="tk-btn tk-btn--yellow audio-gate-enable-btn"
+              data-action="prompt-enable-audio"
+              data-testid="prompt-enable-audio"
+            >
+              ♫ Enable Music &amp; Audio [ENTER]
+            </button>
+            <button
+              type="button"
+              class="tk-btn tk-btn--paper audio-gate-mute-btn"
+              data-action="prompt-mute-audio"
+              data-testid="prompt-mute-audio"
+            >
+              Play Muted [ESC]
+            </button>
+          </div>
+        </div>
+      </div>
     `;
   }
 
@@ -336,6 +699,7 @@ export class TitleScreen {
    */
   render(state = this.runState.getSnapshot()) {
     if (state.phase !== 'title') {
+      this._audioPromptResolved = true;
       this._lastPhase = state.phase;
       this._lastRenderSignature = '';
       if (this.el.parentNode) {
@@ -345,18 +709,30 @@ export class TitleScreen {
     }
 
     if (this._lastPhase !== 'title') {
-      this.view = 'menu';
+      this.view = this._preferredView || 'menu';
+      this._preferredView = null;
       this._lastPhase = 'title';
       this._lastRenderSignature = '';
     }
 
-    const sig = `${this.view}|${Boolean(state.bgmMuted)}|${Boolean(state.sfxMuted)}`;
+    const upgradesKey = META_UPGRADE_IDS.map(
+      (id) => `${id}:${state.metaUpgrades?.[id] || 0}`
+    ).join(',');
+
+    const sig = `${this.view}|${this._audioPromptResolved}|${Boolean(state.bgmMuted)}|${Boolean(state.sfxMuted)}|${state.stamps}|${upgradesKey}|${state.lifetimeStats?.runsCompleted || 0}`;
     if (sig !== this._lastRenderSignature || !this.el.parentNode) {
       this._lastRenderSignature = sig;
-      this.el.innerHTML =
-        this.view === 'loadout'
-          ? this._renderLoadoutView(state)
-          : this._renderMenuView(state);
+      if (this.view === 'loadout') {
+        this.el.innerHTML = this._renderLoadoutView(state);
+      } else if (this.view === 'upgrades') {
+        this.el.innerHTML = this._renderUpgradesView(state);
+      } else {
+        this.el.innerHTML =
+          this._renderMenuView(state) +
+          (this._audioPromptResolved ? '' : this._renderAudioGateModal());
+      }
+    } else if (this.view === 'menu') {
+      this._syncMenuVolumeLabels(state);
     }
 
     if (!this.el.parentNode) {
@@ -368,8 +744,15 @@ export class TitleScreen {
    * Detaches event listeners and removes DOM elements.
    */
   destroy() {
-    this._unsub?.();
+    for (const unsub of this._unsubs) {
+      unsub();
+    }
+    this._unsubs = [];
     this.el.removeEventListener('click', this._onClick);
+    this.el.removeEventListener('input', this._onInput);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this._onKeyDown);
+    }
     this.el.remove();
   }
 }

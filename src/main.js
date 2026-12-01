@@ -4,6 +4,7 @@ import { EVENTS, EventBus } from './state/events.js';
 import { RunState } from './state/runState.js';
 import { EndScreen } from './ui/EndScreen.js';
 import { HudOverlay } from './ui/HudOverlay.js';
+import { PauseOverlay } from './ui/PauseOverlay.js';
 import { SlotDraftOverlay } from './ui/SlotDraftOverlay.js';
 import { TitleScreen } from './ui/TitleScreen.js';
 
@@ -24,6 +25,7 @@ const uiComponents = [
   new HudOverlay({ root: hudRoot, runState, bus }),
   new TitleScreen({ root: overlayRoot, runState, bus }),
   new SlotDraftOverlay({ root: overlayRoot, runState, bus }),
+  new PauseOverlay({ root: overlayRoot, runState, bus }),
   new EndScreen({ root: overlayRoot, runState, bus }),
 ];
 
@@ -47,11 +49,16 @@ const handleFirstGestureAudioUnlock = () => {
 window.addEventListener('pointerdown', handleFirstGestureAudioUnlock, { passive: true, once: true });
 window.addEventListener('keydown', handleFirstGestureAudioUnlock, { passive: true, once: true });
 
-// Return keyboard focus to the Phaser canvas when combat begins or resumes after intro/draft
+// Return keyboard focus to the Phaser canvas when combat begins or resumes after intro/draft/pause
 bus.on(EVENTS.START_NEW_RUN, focusGameCanvas);
 bus.on(EVENTS.INTRO_COMPLETED, focusGameCanvas);
 bus.on(EVENTS.START_WAVE, focusGameCanvas);
 bus.on(EVENTS.DRAFT_RESOLVED, focusGameCanvas);
+bus.on(EVENTS.RUN_RESUMED, (payload) => {
+  if (payload?.toPhase === 'combat' || payload?.toPhase === 'intro') {
+    focusGameCanvas();
+  }
+});
 
 // Expose runtime handles for inspection and debugging
 window.__MIDNIGHT_MARKDOWN__ = {

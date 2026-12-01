@@ -32,6 +32,12 @@ export class EndScreen {
       const btn = event.target.closest('[data-testid="play-again-btn"]');
       if (btn) {
         this.runState.resetToTitle();
+        return;
+      }
+      const upgradesBtn = event.target.closest('[data-action="goto-upgrades"]');
+      if (upgradesBtn) {
+        this.bus?.emit('ui:title_view', 'upgrades');
+        this.runState.resetToTitle();
       }
     };
     this.el.addEventListener('click', this._onClick);
@@ -128,6 +134,18 @@ export class EndScreen {
     const killsCount = state.kills ?? 0;
     const bossKillsCount = state.bossKills ?? 0;
     const levelReached = state.level ?? 1;
+    const reward = state.lastRunReward || { total: 0, breakdown: {} };
+    const b = reward.breakdown || {};
+    const walletStamps = state.stamps ?? 0;
+
+    const rewardParts = [];
+    if (b.timeStamps) rewardParts.push(`Time +${b.timeStamps}`);
+    if (b.killStamps) rewardParts.push(`Kills +${b.killStamps}`);
+    if (b.bossStamps) rewardParts.push(`Bosses +${b.bossStamps}`);
+    if (b.floorStamps) rewardParts.push(`Floors +${b.floorStamps}`);
+    if (b.shiftBonus) rewardParts.push(`Shift +${b.shiftBonus}`);
+    const breakdownText =
+      rewardParts.length > 0 ? rewardParts.join(' · ') : 'Survive 10s+ or clear 5 enemies to earn Stamps';
 
     this.el.innerHTML = `
       <section
@@ -184,6 +202,17 @@ export class EndScreen {
           </div>
         </div>
 
+        <section class="end-stamps-box" data-testid="end-stamps-reward">
+          <div class="end-stamps-top">
+            <span class="end-stamps-kicker">SHIFT REWARD EARNED</span>
+            <strong class="end-stamps-earned">+${reward.total} ★ STAMPS</strong>
+          </div>
+          <div class="end-stamps-breakdown">
+            <span>${breakdownText}</span>
+            <span class="end-stamps-wallet">Banked: ★ ${walletStamps}</span>
+          </div>
+        </section>
+
         <section class="end-loadout-box" data-testid="end-loadout">
           <h2 class="end-section-title">FINAL SHIFT LOADOUT &amp; SKILLS (${(state.weapons || []).length}/4 WEAPONS)</h2>
           <div class="end-loadout-list${(state.weapons || []).length > 2 ? ' is-quad' : ''}">
@@ -200,13 +229,23 @@ export class EndScreen {
             <div class="receipt-barcode"></div>
             <span class="receipt-barcode-code">SHIFT #${String(state.runNumber || 1).padStart(4, '0')} · THANK YOU FOR WORKING LATE</span>
           </div>
-          <button
-            type="button"
-            class="tk-btn tk-btn--green end-play-again-btn"
-            data-testid="play-again-btn"
-          >
-            Play Again
-          </button>
+          <div class="end-footer-actions">
+            <button
+              type="button"
+              class="tk-btn tk-btn--yellow end-upgrades-btn"
+              data-action="goto-upgrades"
+              data-testid="end-upgrades-btn"
+            >
+              Upgrades (★ ${walletStamps})
+            </button>
+            <button
+              type="button"
+              class="tk-btn tk-btn--green end-play-again-btn"
+              data-testid="play-again-btn"
+            >
+              Play Again
+            </button>
+          </div>
         </footer>
       </section>
     `;

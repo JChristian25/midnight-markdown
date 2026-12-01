@@ -60,11 +60,15 @@ export class HudOverlay {
     this._onSkipIntroClick = () => {
       this.runState.skipIntro();
     };
+    this._onPauseClick = () => {
+      this.runState.togglePause();
+    };
 
     this._sfxBtn.addEventListener('click', this._onSfxClick);
     this._bgmBtn.addEventListener('click', this._onBgmClick);
     this._spinBtn.addEventListener('click', this._onSpinClick);
     this._skipIntroBtn.addEventListener('click', this._onSkipIntroClick);
+    this._pauseBtn.addEventListener('click', this._onPauseClick);
 
     this._unsubs = [
       this.bus.on(EVENTS.STATE_CHANGED, (state) => {
@@ -91,6 +95,7 @@ export class HudOverlay {
           <div class="hud-namebadge" data-hud-badge>
             <div class="hud-namebadge-top" data-hud-floor-header>
               <span class="hud-floor-badge" data-testid="hud-floor-badge">1F • MAIN MARKET</span>
+              <span class="hud-threat-badge" data-testid="hud-threat" title="Adaptive Difficulty Multiplier (Time + In-Run Build + Permanent Perks)">THREAT 1.00×</span>
               <span class="hud-shift-clock" data-testid="hud-combat-time">00:00</span>
             </div>
 
@@ -184,6 +189,18 @@ export class HudOverlay {
                 />
                 <span class="hud-sfx-label" data-hud-sfx-label>ON</span>
               </button>
+
+              <button
+                type="button"
+                class="hud-pause-btn"
+                data-action="pause-run"
+                data-testid="hud-pause-btn"
+                aria-label="Pause Game (ESC)"
+                title="Pause Shift [ESC]"
+              >
+                <span class="hud-pause-bars" aria-hidden="true">||</span>
+                <span class="hud-sfx-label">ESC</span>
+              </button>
             </div>
           </div>
 
@@ -207,6 +224,7 @@ export class HudOverlay {
     this._topbarEl = this.el.querySelector('[data-hud-topbar]');
     this._badgeEl = this.el.querySelector('[data-hud-badge]');
     this._floorBadgeEl = this.el.querySelector('[data-testid="hud-floor-badge"]');
+    this._threatBadgeEl = this.el.querySelector('[data-testid="hud-threat"]');
     this._combatTimeEl = this.el.querySelector('[data-testid="hud-combat-time"]');
     this._hpText = this.el.querySelector('[data-testid="hud-hp"]');
     this._hpFill = this.el.querySelector('[data-hud-hp-fill]');
@@ -232,6 +250,7 @@ export class HudOverlay {
     this._sfxBtn = this.el.querySelector('[data-testid="sfx-toggle"]');
     this._sfxIcon = this.el.querySelector('[data-hud-sfx-icon]');
     this._sfxLabel = this.el.querySelector('[data-hud-sfx-label]');
+    this._pauseBtn = this.el.querySelector('[data-testid="hud-pause-btn"]');
     this._toastStack = this.el.querySelector('[data-hud-toasts]');
     this._skipIntroBtn = this.el.querySelector('[data-testid="skip-intro-btn"]');
   }
@@ -400,9 +419,14 @@ export class HudOverlay {
    * Syncs HUD visibility, audio toggles, intro skip button, and metrics to RunState.
    */
   render(state = this.runState.getSnapshot()) {
-    const isIntro = state.phase === 'intro';
-    const isCombatOrDraft = state.phase === 'combat' || state.phase === 'draft';
-    if (!isIntro && !isCombatOrDraft) {
+    const isIntro =
+      state.phase === 'intro' ||
+      (state.phase === 'paused' && state.pausedFromPhase === 'intro');
+    const isActiveOverlay =
+      state.phase === 'combat' ||
+      state.phase === 'draft' ||
+      state.phase === 'paused';
+    if (!isIntro && !isActiveOverlay) {
       if (this.el.parentNode) {
         this._clearToasts();
         this.el.remove();
@@ -426,6 +450,13 @@ export class HudOverlay {
     this._badgeEl.style.setProperty('--floor-accent', floorDef.accent);
     this._floorBadgeEl.textContent = state.floorBadge || floorDef.badgeLabel;
     this._combatTimeEl.textContent = formatTime(state.combatTimeElapsed);
+
+    const threatVal = Number(state.threatRating || 1);
+    if (this._threatBadgeEl) {
+      this._threatBadgeEl.textContent = `THREAT ${threatVal.toFixed(2)}×`;
+      this._threatBadgeEl.classList.toggle('is-high', threatVal >= 1.5 && threatVal < 2.2);
+      this._threatBadgeEl.classList.toggle('is-extreme', threatVal >= 2.2);
+    }
 
     const hpDisplay = Math.max(0, Math.ceil(state.hp));
     const maxHp = Math.max(1, state.maxHp);
@@ -492,6 +523,7 @@ export class HudOverlay {
     this._bgmBtn.removeEventListener('click', this._onBgmClick);
     this._spinBtn.removeEventListener('click', this._onSpinClick);
     this._skipIntroBtn.removeEventListener('click', this._onSkipIntroClick);
+    this._pauseBtn.removeEventListener('click', this._onPauseClick);
     this.el.remove();
   }
 }
