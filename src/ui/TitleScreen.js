@@ -1,5 +1,4 @@
 import {
-  DRAFT_CONFIG,
   ENEMIES,
   MAX_WEAPONS,
   META_UPGRADES,
@@ -17,7 +16,7 @@ import {
 } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
 
-const MENU_ITEMS = ['start', 'upgrades', 'manual', 'loadout'];
+const MENU_ITEMS = ['start', 'loadout_cycle', 'upgrades', 'locker', 'manual', 'audio'];
 
 /**
  * Formats a concise range/attack-pattern badge for each starter weapon card.
@@ -76,8 +75,8 @@ function formatUpgradeMaxPreview(id, rank) {
 }
 
 /**
- * Renders the Midnight Markdown original full-screen CCTV Night-Shift Main Menu
- * floating directly over the live dimly-lit supermarket floor, plus the Field Manual,
+ * Renders the Midnight Markdown gritty ink-spine & torn-strip Main Menu
+ * floating over the desaturated live supermarket canvas, plus Field Manual,
  * 6-Perk Permanent Upgrades locker, and 5-Weapon Starter Locker.
  */
 export class TitleScreen {
@@ -174,7 +173,7 @@ export class TitleScreen {
         return;
       }
 
-      if (action === 'next-weapon') {
+      if (action === 'cycle-loadout' || action === 'next-weapon') {
         this._cycleSelectedWeapon(1);
         return;
       }
@@ -335,8 +334,15 @@ export class TitleScreen {
         const selectedKey = MENU_ITEMS[this._focusedMenuIdx] || 'start';
         if (selectedKey === 'start') {
           this._launchShiftWithTransition(this._selectedWeaponId);
+        } else if (selectedKey === 'loadout_cycle') {
+          this._cycleSelectedWeapon(1);
         } else if (selectedKey === 'upgrades') {
           this.view = 'upgrades';
+          this._mixerOpen = false;
+          this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+          this.render(snap);
+        } else if (selectedKey === 'locker') {
+          this.view = 'loadout';
           this._mixerOpen = false;
           this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
           this.render(snap);
@@ -345,9 +351,8 @@ export class TitleScreen {
           this._mixerOpen = false;
           this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
           this.render(snap);
-        } else if (selectedKey === 'loadout') {
-          this.view = 'loadout';
-          this._mixerOpen = false;
+        } else if (selectedKey === 'audio') {
+          this._mixerOpen = !this._mixerOpen;
           this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
           this.render(snap);
         }
@@ -416,7 +421,7 @@ export class TitleScreen {
   _syncFullscreenLabel() {
     const btn = this.el.querySelector('[data-testid="menu-fullscreen-toggle"]');
     if (btn) {
-      btn.textContent = this._isFullscreen ? 'EXIT [F]' : 'FULL [F]';
+      btn.textContent = this._isFullscreen ? 'EXIT FULL [F]' : 'FULLSCREEN [F]';
     }
   }
 
@@ -523,8 +528,9 @@ export class TitleScreen {
   }
 
   /**
-   * Renders the original full-screen CCTV Night-Shift Main Menu over the live Phaser store floor:
-   * Top Security Bezel + Asymmetric Left Command Rail + Right Bottom Equipment Locker.
+   * Renders the painterly ink-slash Main Menu layout:
+   * Left haunting supermarket emblem + central angled vertical black ink spine +
+   * stacked torn charcoal strips fanning right with inverted bone-ivory active highlight.
    */
   _renderMenuView(state) {
     const bgmOn = !state.bgmMuted;
@@ -545,35 +551,48 @@ export class TitleScreen {
       (weaponDef.cooldownMs * (permMods?.cooldownMult || 1)) /
       1000
     ).toFixed(2);
-    const rangeLabel = formatRangeLabel(weaponDef);
     const spriteSrc = WEAPON_SPRITES[weaponDef.id] || WEAPON_SPRITES.cart;
 
-    const lockerSlotsHtml = WEAPON_IDS.map((id) => {
+    const weaponPips = WEAPON_IDS.map((id) => {
       const def = WEAPONS[id];
       const active = id === weaponDef.id;
       return `
         <button
           type="button"
-          class="mm-locker-slot${active ? ' is-selected' : ''}"
+          class="mm-ink-pip${active ? ' is-active' : ''}"
           data-select-weapon="${id}"
           title="${def.tiers[1].name}"
           aria-label="Equip ${def.tiers[1].name}"
-        >
-          <img src="${WEAPON_SPRITES[id] || WEAPON_SPRITES.cart}" alt="${def.tiers[1].name}" />
-        </button>
+        ></button>
       `;
     }).join('');
 
     const recordText =
       lifetime.runsCompleted > 0
-        ? `BEST SHIFT ${formatTime(lifetime.bestTimeSec)} · ${lifetime.runsCompleted} RUNS · PERKS ${permMods.totalRanks}/${permMods.maxTotalRanks}`
-        : `OPENING FLOAT ${STARTING_CREDITS + permMods.startingCreditsBonus} CR · SURVIVE UNTIL 06:00 AM`;
+        ? `BEST ${formatTime(lifetime.bestTimeSec)} · ${lifetime.runsCompleted} SHIFTS · ★ ${stamps}`
+        : `STORE #13 · NIGHT SHIFT 12:00 AM → 06:00 AM · ★ ${stamps}`;
 
-    const mixerPopover = this._mixerOpen
+    const audioDrawer = this._mixerOpen
       ? `
-        <div class="mm-bezel-mixer" data-testid="menu-audio-mixer">
+        <div class="mm-ink-audio-drawer" data-testid="menu-audio-mixer">
+          <div class="mm-ink-drawer-toggles">
+            <button
+              type="button"
+              class="mm-ink-mini-btn${bgmOn ? ' is-on' : ' is-off'}"
+              data-action="toggle-bgm"
+              data-testid="menu-bgm-toggle"
+              aria-pressed="${String(!bgmOn)}"
+            >♫ MUSIC: ${bgmOn ? 'ON' : 'OFF'}</button>
+            <button
+              type="button"
+              class="mm-ink-mini-btn${sfxOn ? ' is-on' : ' is-off'}"
+              data-action="toggle-sfx"
+              data-testid="menu-sfx-toggle"
+              aria-pressed="${String(!sfxOn)}"
+            >SFX: ${sfxOn ? 'ON' : 'OFF'}</button>
+          </div>
           <div class="mm-mixer-row">
-            <span class="mm-mixer-label">♫ MUSIC</span>
+            <span class="mm-mixer-label">MUSIC</span>
             <input
               type="range"
               class="menu-vol-slider"
@@ -587,7 +606,7 @@ export class TitleScreen {
             <span class="mm-mixer-pct" data-menu-bgm-pct>${bgmPct}%</span>
           </div>
           <div class="mm-mixer-row">
-            <span class="mm-mixer-label">◈ SFX</span>
+            <span class="mm-mixer-label">SFX</span>
             <input
               type="range"
               class="menu-vol-slider"
@@ -605,198 +624,158 @@ export class TitleScreen {
       : '';
 
     return `
-      <div class="mm-live-veil" aria-hidden="true">
-        <div class="mm-live-vignette"></div>
+      <!-- Painterly gritty charcoal/fog atmospheric layer over live supermarket -->
+      <div class="mm-ink-backdrop" aria-hidden="true">
+        <div class="mm-ink-fog"></div>
+        <div class="mm-ink-slash mm-ink-slash--1"></div>
+        <div class="mm-ink-slash mm-ink-slash--2"></div>
+        <div class="mm-ink-slash mm-ink-slash--3"></div>
+        <div class="mm-ink-slash mm-ink-slash--4"></div>
+        <div class="mm-ink-vignette"></div>
         <div class="mm-live-scanlines"></div>
-        <div class="mm-live-haze"></div>
       </div>
 
-      <section class="mm-cctv-shell" aria-label="Midnight Markdown Main Menu">
-        <!-- Top Full-Width Security Monitor Bezel -->
-        <header class="mm-top-bezel">
-          <div class="mm-bezel-left">
-            <span class="mm-rec-chip"><i aria-hidden="true"></i>LIVE</span>
-            <span class="mm-bezel-cam">CAM-01 // FLOOR 1F · STORE #13</span>
-            <span class="mm-bezel-sep" aria-hidden="true">|</span>
-            <span class="mm-bezel-status">SHUTTERS LOCKED · 11:59 PM</span>
-          </div>
-
-          <div class="mm-bezel-right">
-            <span class="mm-stamp-counter">★ ${stamps} STAMPS</span>
-            <button
-              type="button"
-              class="mm-bezel-btn${bgmOn ? ' is-on' : ' is-off'}"
-              data-action="toggle-bgm"
-              data-testid="menu-bgm-toggle"
-              aria-pressed="${String(!bgmOn)}"
-            >
-              ♫ ${bgmOn ? 'ON' : 'OFF'}
-            </button>
-            <button
-              type="button"
-              class="mm-bezel-btn${sfxOn ? ' is-on' : ' is-off'}"
-              data-action="toggle-sfx"
-              data-testid="menu-sfx-toggle"
-              aria-pressed="${String(!sfxOn)}"
-            >
-              SFX ${sfxOn ? 'ON' : 'OFF'}
-            </button>
-            <button
-              type="button"
-              class="mm-bezel-btn${this._mixerOpen ? ' is-active' : ''}"
-              data-action="toggle-mixer"
-              data-testid="menu-mixer-toggle"
-              title="Audio Volume Mixer"
-            >
-              VOL
-            </button>
-            <button
-              type="button"
-              class="mm-bezel-btn"
-              data-action="toggle-fullscreen"
-              data-testid="menu-fullscreen-toggle"
-            >
-              ${this._isFullscreen ? 'EXIT [F]' : 'FULL [F]'}
-            </button>
-            ${mixerPopover}
-          </div>
-        </header>
-
-        <!-- Asymmetric Full-Screen Command Split -->
-        <div class="mm-split-stage">
-          <!-- Left Editorial Night-Shift Command Rail -->
-          <div class="mm-left-rail">
-            <div class="mm-brand-block">
-              <div class="mm-brand-kicker">
-                <span class="mm-kicker-tag">NIGHT SHIFT ROSTER</span>
-                <span class="mm-kicker-hours">12:00 AM → 06:00 AM</span>
-              </div>
-              <h1 class="mm-brand-title">
-                <span>MIDNIGHT</span>
-                <span class="mm-brand-title-sub">MARKD<em class="mm-flicker-char">O</em>WN</span>
-              </h1>
-              <p class="mm-brand-copy">
-                The overhead ballasts are failing and expired stock stalks your blind spot. Keep your beam sweeping—and survive until 6:00 AM.
-              </p>
+      <section class="mm-ink-stage" aria-label="Midnight Markdown Main Menu">
+        <!-- Left Focal Emblem: Haunting Supermarket Weapon Relic & Stalker Eyes -->
+        <div class="mm-ink-left" data-testid="menu-loadout-preview">
+          <div class="mm-relic-frame">
+            <div class="mm-relic-halo" aria-hidden="true"></div>
+            <div class="mm-relic-eyes" aria-hidden="true">
+              <span class="mm-relic-eye mm-relic-eye--left"></span>
+              <span class="mm-relic-eye mm-relic-eye--right"></span>
             </div>
-
-            <nav class="mm-cmd-list" aria-label="Main Navigation">
-              <button
-                type="button"
-                class="mm-cmd-btn mm-cmd-btn--primary${this._focusedMenuIdx === 0 ? ' is-focused' : ''}"
-                data-menu-idx="0"
-                data-action="start-shift"
-                data-testid="menu-play-btn"
-              >
-                <span class="mm-cmd-num">01</span>
-                <span class="mm-cmd-text">
-                  <strong>CLOCK IN · START SHIFT</strong>
-                  <small>Deploy with ${tier1.name}</small>
-                </span>
-                <span class="mm-cmd-arrow" aria-hidden="true">→</span>
-              </button>
-
-              <button
-                type="button"
-                class="mm-cmd-btn${this._focusedMenuIdx === 1 ? ' is-focused' : ''}"
-                data-menu-idx="1"
-                data-action="goto-upgrades"
-                data-testid="menu-upgrades-btn"
-              >
-                <span class="mm-cmd-num">02</span>
-                <span class="mm-cmd-text">
-                  <strong>PERMANENT PERKS</strong>
-                  <small>Invest Shift Stamps (${permMods.totalRanks}/${permMods.maxTotalRanks} unlocked)</small>
-                </span>
-                <span class="mm-cmd-badge">★ ${stamps}</span>
-              </button>
-
-              <button
-                type="button"
-                class="mm-cmd-btn${this._focusedMenuIdx === 2 ? ' is-focused' : ''}"
-                data-menu-idx="2"
-                data-action="goto-manual"
-                data-testid="menu-manual-btn"
-              >
-                <span class="mm-cmd-num">03</span>
-                <span class="mm-cmd-text">
-                  <strong>EMPLOYEE FIELD MANUAL</strong>
-                  <small>Blind-spot flanking, chests &amp; floor anomalies</small>
-                </span>
-                <span class="mm-cmd-arrow" aria-hidden="true">→</span>
-              </button>
-
-              <button
-                type="button"
-                class="mm-cmd-btn${this._focusedMenuIdx === 3 ? ' is-focused' : ''}"
-                data-menu-idx="3"
-                data-action="goto-loadout"
-                data-testid="menu-open-locker"
-              >
-                <span class="mm-cmd-num">04</span>
-                <span class="mm-cmd-text">
-                  <strong>STARTER LOCKER GRID</strong>
-                  <small>Compare all 5 free starter weapons side-by-side</small>
-                </span>
-                <span class="mm-cmd-arrow" aria-hidden="true">↗</span>
-              </button>
-            </nav>
+            <div class="mm-relic-barcode" aria-hidden="true"></div>
+            <img class="mm-relic-sprite" src="${spriteSrc}" alt="${tier1.name}" />
           </div>
 
-          <!-- Right Open Viewport + Bottom-Anchored Equipment Bay -->
-          <div class="mm-right-column">
-            <div class="mm-cctv-reticle" aria-hidden="true">
-              <span class="mm-reticle-corner">⌜</span>
-              <span class="mm-reticle-label">MOTION DETECTED · AISLE 04</span>
-              <span class="mm-reticle-corner">⌟</span>
+          <div class="mm-relic-plate">
+            <div class="mm-relic-head">
+              <span class="mm-relic-kicker">EQUIPPED STARTER // $0.00</span>
+              <div class="mm-relic-pips" role="group" aria-label="Starter weapon selector">
+                ${weaponPips}
+              </div>
             </div>
-
-            <aside class="mm-locker-bay" data-testid="menu-loadout-preview" aria-label="Starter Equipment Bay">
-              <div class="mm-locker-head">
-                <span class="mm-locker-kicker">EQUIPMENT BAY // $0.00 FREE</span>
-                <div class="mm-locker-arrows">
-                  <button type="button" class="mm-mini-arrow" data-action="prev-weapon" aria-label="Previous weapon">‹</button>
-                  <button type="button" class="mm-mini-arrow" data-action="next-weapon" aria-label="Next weapon">›</button>
-                </div>
-              </div>
-
-              <div class="mm-locker-strip" role="group" aria-label="Choose starter weapon">
-                ${lockerSlotsHtml}
-              </div>
-
-              <div class="mm-locker-detail">
-                <div class="mm-locker-thumb">
-                  <img src="${spriteSrc}" alt="${tier1.name}" />
-                </div>
-                <div class="mm-locker-info">
-                  <div class="mm-locker-name-row">
-                    <h2 class="mm-locker-name">${tier1.name}</h2>
-                    <span class="mm-locker-rarity">${common.label.toUpperCase()} ${common.multiplier.toFixed(1)}×</span>
-                  </div>
-                  <div class="mm-locker-stats">
-                    <span><strong>${boostedDamage}</strong> DMG</span>
-                    <span><strong>${cooldownSec}s</strong> CD</span>
-                    <span>${rangeLabel}</span>
-                  </div>
-                  <p class="mm-locker-desc">${tier1.summary}</p>
-                </div>
-              </div>
-
-              <div class="mm-locker-evolve">
-                <span class="mm-evolve-tag">T2 EVOLVE</span>
-                <span class="mm-evolve-name">${tier2.name}:</span>
-                <span class="mm-evolve-copy">${tier2.summary}</span>
-              </div>
-            </aside>
+            <h2 class="mm-relic-name">${tier1.name.toUpperCase()}</h2>
+            <div class="mm-relic-stats">
+              ${common.label.toUpperCase()} ${common.multiplier.toFixed(1)}× · <strong>${boostedDamage} DMG</strong> · ${cooldownSec}s
+            </div>
+            <p class="mm-relic-desc">${tier1.summary}</p>
+            <div class="mm-relic-evolve">T2 → ${tier2.name}</div>
           </div>
         </div>
 
-        <!-- Bottom Edge Status Strip -->
-        <footer class="mm-bottom-ticker">
-          <span class="mm-ticker-keys">
-            <strong>WASD / ARROWS</strong> MOVE · <strong>MOUSE</strong> AIM BEAM · <strong>←/→</strong> SWAP GEAR · <strong>[M]</strong> RADAR
-          </span>
-          <span class="mm-ticker-record">${recordText}</span>
+        <!-- Center-Left Angled Black Ink Spine + Right-Fanning Stacked Torn Strips -->
+        <div class="mm-ink-cluster">
+          <div class="mm-ink-spine" aria-label="Midnight Markdown">
+            <div class="mm-spine-inner">
+              <span class="mm-spine-sub">STORE #13 · 12:00 AM</span>
+              <h1 class="mm-spine-title">MIDNIGHT MARKDOWN</h1>
+            </div>
+          </div>
+
+          <nav class="mm-ink-strips" aria-label="Primary Menu">
+            <button
+              type="button"
+              class="mm-strip mm-strip--1${this._focusedMenuIdx === 0 ? ' is-focused' : ''}"
+              data-menu-idx="0"
+              data-action="start-shift"
+              data-testid="menu-play-btn"
+            >
+              <span class="mm-strip-label">START SHIFT</span>
+              <span class="mm-strip-meta">CLOCK IN</span>
+            </button>
+
+            <button
+              type="button"
+              class="mm-strip mm-strip--2${this._focusedMenuIdx === 1 ? ' is-focused' : ''}"
+              data-menu-idx="1"
+              data-action="cycle-loadout"
+              data-testid="menu-cycle-loadout"
+              title="Click or press Left/Right arrows to swap starter weapon"
+            >
+              <span class="mm-strip-label">LOADOUT: ${tier1.name.toUpperCase()}</span>
+              <span class="mm-strip-meta">‹ SWAP ›</span>
+            </button>
+
+            <button
+              type="button"
+              class="mm-strip mm-strip--3${this._focusedMenuIdx === 2 ? ' is-focused' : ''}"
+              data-menu-idx="2"
+              data-action="goto-upgrades"
+              data-testid="menu-upgrades-btn"
+            >
+              <span class="mm-strip-label">PERMANENT PERKS</span>
+              <span class="mm-strip-meta">★ ${stamps}</span>
+            </button>
+
+            <button
+              type="button"
+              class="mm-strip mm-strip--4${this._focusedMenuIdx === 3 ? ' is-focused' : ''}"
+              data-menu-idx="3"
+              data-action="goto-loadout"
+              data-testid="menu-open-locker"
+            >
+              <span class="mm-strip-label">STARTER LOCKER</span>
+              <span class="mm-strip-meta">ALL 5</span>
+            </button>
+
+            <button
+              type="button"
+              class="mm-strip mm-strip--5${this._focusedMenuIdx === 4 ? ' is-focused' : ''}"
+              data-menu-idx="4"
+              data-action="goto-manual"
+              data-testid="menu-manual-btn"
+            >
+              <span class="mm-strip-label">FIELD MANUAL</span>
+              <span class="mm-strip-meta">INTEL</span>
+            </button>
+
+            <button
+              type="button"
+              class="mm-strip mm-strip--6${this._focusedMenuIdx === 5 ? ' is-focused' : ''}"
+              data-menu-idx="5"
+              data-action="toggle-mixer"
+              data-testid="menu-mixer-toggle"
+            >
+              <span class="mm-strip-label">AUDIO &amp; OPTIONS</span>
+              <span class="mm-strip-meta">♫ ${bgmOn ? 'ON' : 'OFF'} · SFX ${sfxOn ? 'ON' : 'OFF'}</span>
+            </button>
+
+            ${audioDrawer}
+          </nav>
+        </div>
+
+        <!-- Subtle Bottom Corner Bar for 1-Click Audio/Fullscreen + Shift Record -->
+        <footer class="mm-ink-corner-bar">
+          <span class="mm-ink-record">${recordText}</span>
+          <div class="mm-ink-quick-utils">
+            ${
+              this._mixerOpen
+                ? ''
+                : `
+              <button
+                type="button"
+                class="mm-ink-util${bgmOn ? ' is-on' : ' is-off'}"
+                data-action="toggle-bgm"
+                data-testid="menu-bgm-toggle"
+                aria-pressed="${String(!bgmOn)}"
+              >♫ ${bgmOn ? 'ON' : 'OFF'}</button>
+              <button
+                type="button"
+                class="mm-ink-util${sfxOn ? ' is-on' : ' is-off'}"
+                data-action="toggle-sfx"
+                data-testid="menu-sfx-toggle"
+                aria-pressed="${String(!sfxOn)}"
+              >SFX ${sfxOn ? 'ON' : 'OFF'}</button>
+            `
+            }
+            <button
+              type="button"
+              class="mm-ink-util"
+              data-action="toggle-fullscreen"
+              data-testid="menu-fullscreen-toggle"
+            >${this._isFullscreen ? 'EXIT FULL [F]' : 'FULLSCREEN [F]'}</button>
+          </div>
         </footer>
       </section>
     `;
@@ -807,15 +786,15 @@ export class TitleScreen {
    */
   _renderManualView() {
     return `
-      <div class="mm-live-veil mm-live-veil--deep" aria-hidden="true">
-        <div class="mm-live-vignette"></div>
+      <div class="mm-ink-backdrop mm-ink-backdrop--deep" aria-hidden="true">
+        <div class="mm-ink-vignette"></div>
         <div class="mm-live-scanlines"></div>
       </div>
       <section class="mm-manual-panel" aria-label="Night-Shift Field Manual">
         <header class="mm-manual-head">
           <button
             type="button"
-            class="mm-bezel-btn"
+            class="mm-ink-util"
             data-action="back-menu"
             data-testid="manual-back-btn"
           >
@@ -878,14 +857,10 @@ export class TitleScreen {
         <footer class="mm-manual-foot">
           <button
             type="button"
-            class="mm-cmd-btn mm-cmd-btn--primary is-focused mm-manual-deploy"
+            class="tk-btn tk-btn--yellow"
             data-action="start-shift"
           >
-            <span class="mm-cmd-num">01</span>
-            <span class="mm-cmd-text">
-              <strong>CLOCK IN WITH ${WEAPONS[this._selectedWeaponId].tiers[1].name.toUpperCase()}</strong>
-            </span>
-            <span class="mm-cmd-arrow" aria-hidden="true">→</span>
+            CLOCK IN WITH ${WEAPONS[this._selectedWeaponId].tiers[1].name.toUpperCase()} →
           </button>
         </footer>
       </section>
@@ -955,8 +930,8 @@ export class TitleScreen {
     const startCreds = STARTING_CREDITS + permMods.startingCreditsBonus;
 
     return `
-      <div class="mm-live-veil mm-live-veil--deep" aria-hidden="true">
-        <div class="mm-live-vignette"></div>
+      <div class="mm-ink-backdrop mm-ink-backdrop--deep" aria-hidden="true">
+        <div class="mm-ink-vignette"></div>
         <div class="mm-live-scanlines"></div>
       </div>
       <section class="flyer-panel flyer-panel--upgrades mm-subview-card" aria-label="Permanent Upgrades Locker">
@@ -1023,8 +998,8 @@ export class TitleScreen {
     const startCredits = STARTING_CREDITS + permMods.startingCreditsBonus;
 
     return `
-      <div class="mm-live-veil mm-live-veil--deep" aria-hidden="true">
-        <div class="mm-live-vignette"></div>
+      <div class="mm-ink-backdrop mm-ink-backdrop--deep" aria-hidden="true">
+        <div class="mm-ink-vignette"></div>
         <div class="mm-live-scanlines"></div>
       </div>
       <section class="flyer-panel flyer-panel--loadout mm-subview-card" aria-label="5-Weapon Starter Locker">
