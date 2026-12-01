@@ -118,6 +118,16 @@ const SPAWN_PLAZA_CENTER = { x: 320, y: 320 };
 const INTRO_WALK_START = { x: 170, y: 320 };
 const FLASHLIGHT_MASK_W = 640;
 const FLASHLIGHT_MASK_H = 412;
+const SHIFT_CYCLE_SEC = 108; // 18s per in-game hour: 12:00 AM -> 06:00 AM twist
+const CHEST_FIRST_SPAWN_SEC = 18;
+const CHEST_REPEAT_SPAWN_SEC = 26;
+const MAX_ACTIVE_CHESTS = 3;
+const EERIE_PA_MESSAGES = [
+  'FLUORESCENT BALLASTS HUMMING — AISLE GEOMETRY DRIFTING',
+  'ATTENTION: CHECKOUT #13 DOES NOT EXIST. DO NOT TURN AROUND.',
+  'SUB-LEVEL HUM DETECTED — EXPIRED STOCK STALKING REAR BLIND SPOT',
+  'FLOOR ∞ // OPENING BELL REMOVED — WELCOME TO THE BACKROOMS',
+];
 const MAX_SOAPY_PUDDLES = 4;
 const MAX_FLOOR_DECALS = 26;
 const FLOOR_DECAL_TTL_MS = 6000;
@@ -182,6 +192,13 @@ export class ArenaScene extends Phaser.Scene {
     this._introEnemiesSpawned = false;
     this._introFootstepAccumMs = 0;
     this._introSpeechText = null;
+    this._introBeatKey = '';
+    this._introSparkIdx = 0;
+    this._introRustleIdx = 0;
+    this._introRevealSpotted = false;
+    this._introClockStep = -1;
+    this._introDarkZoomStarted = false;
+    this._introEngageZoomStarted = false;
 
     this.darknessAlpha = 0;
     this.flashlightOn = false;
@@ -204,6 +221,7 @@ export class ArenaScene extends Phaser.Scene {
     this.waveTimeRemaining = 0;
 
     this.tickEmitAccumMs = 0;
+    this.radarEmitAccumMs = 0;
     this.spawnTimerMs = 450;
     this.invulnTimerMs = 0;
     this.playerHitFlashMs = 0;
@@ -242,6 +260,16 @@ export class ArenaScene extends Phaser.Scene {
     this.pendingBursts = [];
     this.pendingClusterBombs = [];
     this.activePuddles = [];
+    this.supplyChests = [];
+    this.chestSpawnTimerSec = CHEST_FIRST_SPAWN_SEC;
+    this.timeLoopCount = 0;
+    this._sixAmWarnedCycle = -1;
+    this.eerieLevel = 0;
+    this._eerieAmbienceTimerMs = 8500;
+    this._ambientDustAccumMs = 0;
+    this._flashlightFlickerMs = 0;
+    this._flashlightFlickerDim = 1;
+    this._titlePanSec = 0;
     this.activeArcCues = [];
     this.activeBeamCues = [];
     this.activeRingCues = [];
@@ -441,11 +469,14 @@ export class ArenaScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this._onSceneTeardown());
     this.events.once(Phaser.Scenes.Events.DESTROY, () => this._onSceneTeardown());
 
-    // Stream live bright supermarket chunks behind Title Screen immediately
+    // Build procedural Supply Chest sprite texture once
+    this._ensureSupplyChestTexture();
+
+    // Stream eerie dimly-lit supermarket chunks behind the full-screen CCTV Main Menu
     this._rebuildWorldAtSpawn('main_market', 1, 2026);
     this._setPreviewCamera(true);
     this.combatActive = false;
-    this.darknessAlpha = 0;
+    this.darknessAlpha = 0.72;
     this.flashlightOn = false;
     this._renderDarknessOverlay();
     this._renderEnemyEyeGlows();
@@ -595,6 +626,7 @@ export class ArenaScene extends Phaser.Scene {
     for (const spr of entry.lightSprites || []) spr.destroy?.();
     for (const spr of entry.shadowRects || []) spr.destroy?.();
     for (const spr of entry.decorLabels || []) spr.destroy?.();
+    for (const spr of entry.rackStripSprites || []) spr.destroy?.();
     for (const obs of entry.obstacleSprites || []) {
       if (typeof this.obstaclesGroup?.remove === 'function') {
         this.obstaclesGroup.remove(obs, true, true);
@@ -658,7 +690,10 @@ export class ArenaScene extends Phaser.Scene {
     const shadowRects = [];
     const obstacleSprites = [];
     const decorLabels = [];
+    const rackLights = [];
+    const rackStripSprites = [];
 
+    let obsIdx = 0;
     for (const obs of chunk.obstacles) {
       const cx = obs.x + obs.width / 2;
       const cy = obs.y + obs.height / 2;
@@ -677,6 +712,44 @@ export class ArenaScene extends Phaser.Scene {
       rack.body?.updateFromGameObject?.();
       obstacleSprites.push(rack);
 
+      // Give ~32% of supermarket racks faint built-in shelf/cooler strip lighting
+      const rackHash = Math.abs((chunk.cx * 31 + chunk.cy * 17 + obsIdx * 13) % 10);
+      if (rackHash < 3) {
+        const isCooler =
+          this.floorId === 'cold_storage' ||
+          obs.textureKey === 'shelf_frozen' ||
+          rackHash === 1;
+        const isClearance = rackHash === 2;
+        const rgb = isCooler
+          ? [56, 189, 248]
+          : isClearance
+            ? [248, 113, 113]
+            : [250, 204, 21];
+        const hexColor = isCooler ? 0x38bdf8 : isClearance ? 0xf87171 : 0xfde047;
+        const horizontal = obs.width >= obs.height;
+        const stripW = horizontal ? Math.max(22, obs.width - 12) : 4;
+        const stripH = horizontal ? 4 : Math.max(22, obs.height - 12);
+        const stripX = horizontal ? cx : obs.x + (obsIdx % 2 === 0 ? 3 : obs.width - 3);
+        const stripY = horizontal ? obs.y + (obsIdx % 2 === 0 ? 3 : obs.height - 3) : cy;
+
+        if (typeof this.add.rectangle === 'function') {
+          const strip = this.add
+            .rectangle(stripX, stripY, stripW, stripH, hexColor, 0.58)
+            .setDepth(7);
+          rackStripSprites.push(strip);
+        }
+
+        rackLights.push({
+          x: stripX,
+          y: stripY,
+          rgb,
+          radius: 72 + (obsIdx % 3) * 10,
+          phase: (chunk.cx * 2.1 + chunk.cy * 1.4 + obsIdx * 1.9) % (Math.PI * 2),
+          erratic: rackHash === 0 || isClearance,
+        });
+      }
+      obsIdx += 1;
+
       if (obs.wCols >= 2 && obs.hRows >= 2) {
         const label = this.add
           .text(cx, cy, obs.department, {
@@ -694,7 +767,7 @@ export class ArenaScene extends Phaser.Scene {
       }
     }
 
-    // Atmospheric emergency exit & aisle ceiling lights per chunk (raycasted during blackout)
+    // Subtle emergency exit / aisle ceiling light per chunk (1 moody beacon so darkness stays dramatic)
     const accentRgb =
       this.floorId === 'cold_storage'
         ? [56, 189, 248]
@@ -704,20 +777,14 @@ export class ArenaScene extends Phaser.Scene {
             ? [251, 113, 133]
             : [239, 68, 68];
 
+    const useAccent = (((chunk.cx + chunk.cy) & 1) !== 0);
     const emergencyLights = [
       {
-        x: chunk.worldX + 320,
-        y: chunk.worldY + 38,
-        rgb: [239, 68, 68],
-        radius: 175,
+        x: chunk.worldX + (useAccent ? 38 : 320),
+        y: chunk.worldY + (useAccent ? 320 : 38),
+        rgb: useAccent ? accentRgb : [239, 68, 68],
+        radius: 132,
         phase: (chunk.cx * 1.7 + chunk.cy * 2.3) % (Math.PI * 2),
-      },
-      {
-        x: chunk.worldX + 38,
-        y: chunk.worldY + 320,
-        rgb: accentRgb,
-        radius: 165,
-        phase: (chunk.cx * 2.9 + chunk.cy * 1.1) % (Math.PI * 2),
       },
     ];
 
@@ -732,6 +799,8 @@ export class ArenaScene extends Phaser.Scene {
       shadowRects,
       obstacleSprites,
       decorLabels,
+      rackStripSprites,
+      rackLights,
       emergencyLights,
     };
   }
@@ -828,6 +897,11 @@ export class ArenaScene extends Phaser.Scene {
     bind(EVENTS.BGM_TOGGLE, (payload) => this._handleBgmToggle(payload));
     bind(EVENTS.SFX_VOLUME_CHANGED, (payload) => this._handleSfxVolumeChanged(payload));
     bind(EVENTS.BGM_VOLUME_CHANGED, (payload) => this._handleBgmVolumeChanged(payload));
+    bind(EVENTS.ALERT_TOAST, (payload) => {
+      if (payload?.silent) return;
+      this.unlockAudio();
+      this.sfx.playNotification(payload?.tone);
+    });
     bind(EVENTS.UI_SFX, (payload) => {
       this.unlockAudio();
       this.sfx.playUi(payload?.kind);
@@ -880,6 +954,11 @@ export class ArenaScene extends Phaser.Scene {
       puddle.sprite?.destroy?.();
     }
     this.activePuddles = [];
+    for (const chest of this.supplyChests) {
+      chest.sprite?.destroy?.();
+      chest.ring?.destroy?.();
+    }
+    this.supplyChests = [];
     this.activeArcCues = [];
     this.activeBeamCues = [];
     this.activeRingCues = [];
@@ -1142,6 +1221,18 @@ export class ArenaScene extends Phaser.Scene {
     this.isPaused = false;
     this.pausedFromPhase = null;
     this._regenAccum = 0;
+    this.timeLoopCount = 0;
+    this._sixAmWarnedCycle = -1;
+    this.eerieLevel = 0;
+    this._debugEerieOverride = null;
+    this.chestSpawnTimerSec = CHEST_FIRST_SPAWN_SEC;
+    this._eerieAmbienceTimerMs = 8500;
+    this._ambientDustAccumMs = 0;
+    this._flashlightFlickerMs = 0;
+    this._flashlightFlickerDim = 1;
+    this.bgm.setEerieLevel(0);
+    this.sfx.setEerieLevel(0);
+    this.bus?.emit(EVENTS.EERIE_UPDATED, { eerieLevel: 0, floorNumber: 1, loopCount: 0 });
     this.tweens?.resumeAll?.();
     this.bgm.setDuck(false);
 
@@ -1191,13 +1282,20 @@ export class ArenaScene extends Phaser.Scene {
     this._rebuildWorldAtSpawn(this.floorId, 1, this.runSeed);
     this.input?.keyboard?.resetKeys?.();
 
-    // Begin choreographed 5.4s opening blackout intro sequence
+    // Begin choreographed 7.8s cinematic opening blackout cutscene
     this.introActive = true;
     this.introElapsedMs = 0;
     this._introOutageTriggered = false;
     this._introFlashlightTriggered = false;
     this._introEnemiesSpawned = false;
     this._introFootstepAccumMs = 0;
+    this._introBeatKey = '';
+    this._introSparkIdx = 0;
+    this._introRustleIdx = 0;
+    this._introRevealSpotted = false;
+    this._introClockStep = -1;
+    this._introDarkZoomStarted = false;
+    this._introEngageZoomStarted = false;
     this.combatActive = false;
     this.darknessAlpha = 0;
     this.flashlightOn = false;
@@ -1213,20 +1311,46 @@ export class ArenaScene extends Phaser.Scene {
       this._updateWeaponMounts(0);
     }
 
-    this._setCombatCamera();
+    // Cinematic entrance: fade in from the menu transition curtain & glide camera zoom in
+    const cam = this.cameras?.main;
+    if (cam) {
+      this._syncCameraBackground();
+      if (this.player) {
+        cam.centerOn?.(this.player.x, this.player.y);
+        cam.startFollow?.(
+          this.player,
+          false,
+          CAMERA_CONFIG.followLerp * 0.72,
+          CAMERA_CONFIG.followLerp * 0.72
+        );
+      }
+      cam.setZoom?.(1.12);
+      cam.fadeIn?.(560, 6, 8, 14);
+      cam.zoomTo?.(1.42, 2350, 'Sine.easeInOut', true);
+    } else {
+      this._setCombatCamera();
+    }
+
     this.physics.world.resume();
     this.sfx.setAmbientActive(false);
     this.bgm.setMode('shopping');
 
-    this._setIntroSpeech('Grabbing late-night snacks...');
+    this._setIntroSpeech('');
     this.bus?.emit(EVENTS.INTRO_STARTED, {
       floorId: this.floorId,
       totalDurationMs: INTRO_CONFIG.totalDurationMs,
     });
+    this._emitIntroBeat('closing_1', {
+      phase: 'closing',
+      clockText: '11:59:56 PM',
+      speaker: 'CLERK',
+      line: 'Almost clock-out time... let me grab those half-off noodles first.',
+      alert: false,
+    });
     this.bus?.emit(EVENTS.ALERT_TOAST, {
       id: 'intro_store_closing',
       title: 'PA ANNOUNCEMENT',
-      message: 'Store closing soon — please proceed to Checkout #13',
+      message: 'Store #13 closing at midnight — please proceed to Checkout',
       tone: 'info',
     });
 
@@ -1289,6 +1413,7 @@ export class ArenaScene extends Phaser.Scene {
     this.sfx.playWaveStart();
     this.sfx.setAmbientActive(true);
     this.bgm.setMode(this.activeBoss?.active && !this.activeBoss.isDead ? 'boss' : 'combat');
+    this._emitRadarUpdate();
   }
 
   _freezeMovingBody(obj) {
@@ -1442,6 +1567,18 @@ export class ArenaScene extends Phaser.Scene {
     this.isPaused = false;
     this.pausedFromPhase = null;
     this._regenAccum = 0;
+    this.timeLoopCount = 0;
+    this._sixAmWarnedCycle = -1;
+    this.eerieLevel = 0;
+    this._debugEerieOverride = null;
+    this.chestSpawnTimerSec = CHEST_FIRST_SPAWN_SEC;
+    this._eerieAmbienceTimerMs = 8500;
+    this._ambientDustAccumMs = 0;
+    this._flashlightFlickerMs = 0;
+    this._flashlightFlickerDim = 1;
+    this.bgm.setEerieLevel(0);
+    this.sfx.setEerieLevel(0);
+    this.bus?.emit(EVENTS.EERIE_UPDATED, { eerieLevel: 0, floorNumber: 1, loopCount: 0 });
     this.tweens?.resumeAll?.();
     this.bgm.setDuck(false);
     this.introActive = false;
@@ -1462,6 +1599,18 @@ export class ArenaScene extends Phaser.Scene {
     this.isPaused = false;
     this.pausedFromPhase = null;
     this._regenAccum = 0;
+    this.timeLoopCount = 0;
+    this._sixAmWarnedCycle = -1;
+    this.eerieLevel = 0;
+    this._debugEerieOverride = null;
+    this.chestSpawnTimerSec = CHEST_FIRST_SPAWN_SEC;
+    this._eerieAmbienceTimerMs = 8500;
+    this._ambientDustAccumMs = 0;
+    this._flashlightFlickerMs = 0;
+    this._flashlightFlickerDim = 1;
+    this.bgm.setEerieLevel(0);
+    this.sfx.setEerieLevel(0);
+    this.bus?.emit(EVENTS.EERIE_UPDATED, { eerieLevel: 0, floorNumber: 1, loopCount: 0 });
     this.tweens?.resumeAll?.();
     this.bgm.setDuck(false);
     this.introActive = false;
@@ -1477,7 +1626,7 @@ export class ArenaScene extends Phaser.Scene {
     this.seenFrozenAlert = false;
     this.dominoHitsTotal = 0;
     this.burstVolleysTotal = 0;
-    this.darknessAlpha = 0;
+    this.darknessAlpha = 0.72;
     this.flashlightOn = false;
     this.aimAngle = 0;
     this._aimMode = 'keyboard';
@@ -1555,7 +1704,13 @@ export class ArenaScene extends Phaser.Scene {
 
   // --- Intro Sequence Choreography ---
 
-  _setIntroSpeech(message) {
+  _emitIntroBeat(key, payload) {
+    if (this._introBeatKey === key) return;
+    this._introBeatKey = key;
+    this.bus?.emit(EVENTS.INTRO_BEAT, payload);
+  }
+
+  _setIntroSpeech(message, isAlert = false) {
     if (!this.player) return;
     if (!message) {
       if (this._introSpeechText) {
@@ -1567,17 +1722,21 @@ export class ArenaScene extends Phaser.Scene {
       this._introSpeechText = this.add
         .text(this.player.x, this.player.y - 34, message, {
           fontFamily: 'system-ui, -apple-system, sans-serif',
-          fontSize: '12px',
+          fontSize: '15px',
           fontStyle: 'bold',
           color: '#0f172a',
-          backgroundColor: '#fef9c3',
-          stroke: '#1e293b',
-          strokeThickness: 1,
-          padding: { x: 8, y: 4 },
+          backgroundColor: '#facc15',
+          stroke: '#09090b',
+          strokeThickness: 2,
+          padding: { x: 8, y: 3 },
         })
         .setOrigin(0.5, 1)
         .setDepth(38);
     }
+    this._introSpeechText.setStyle({
+      color: isAlert ? '#ffffff' : '#0f172a',
+      backgroundColor: isAlert ? '#dc2626' : '#facc15',
+    });
     this._introSpeechText.setText(message);
     this._introSpeechText.setPosition(this.player.x, this.player.y - 30);
     this._introSpeechText.setVisible(true);
@@ -1590,18 +1749,45 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
+  _spawnIntroElectricalSpark(offsetX, offsetY) {
+    const sx = (this.player?.x ?? SPAWN_PLAZA_CENTER.x) + offsetX;
+    const sy = (this.player?.y ?? SPAWN_PLAZA_CENTER.y) + offsetY;
+    this._spawnSparks(sx, sy, 0xbae6fd, 10);
+    this._spawnFlare(sx, sy, 0xe0f2fe, 74);
+    this._addLightFlash?.(sx, sy, 175, 190);
+    this.sfx.playFluorescentPop(sx, this.player?.x ?? SPAWN_PLAZA_CENTER.x);
+    this.cameras?.main?.flash?.(95, 205, 232, 255, false);
+  }
+
   _spawnIntroStarterEnemies() {
     const px = SPAWN_PLAZA_CENTER.x;
     const py = SPAWN_PLAZA_CENTER.y;
     const diff = this._getDifficultyParams();
-    const angles = [0.35, 1.65, 2.95, 4.2, 5.45];
+    const angles = [-0.65, 0.38, 1.55, 2.85, 4.15];
     for (let i = 0; i < angles.length; i += 1) {
       const ang = angles[i];
-      const dist = 245 + (i % 2) * 45;
+      const dist = 220 + (i % 2) * 42;
       const candX = px + Math.cos(ang) * dist;
       const candY = py + Math.sin(ang) * dist;
       const openPt = findNearestOpenPoint(this.loadedChunks, candX, candY, 18);
       this._spawnEnemy('expired_can', openPt.x, openPt.y, diff);
+    }
+  }
+
+  _creepIntroEnemies(deltaMs, speed = 16) {
+    if (!this.player) return;
+    const dtSec = deltaMs / 1000;
+    for (const enemy of this._getLivingEnemies()) {
+      const dx = this.player.x - enemy.x;
+      const dy = this.player.y - enemy.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 145) {
+        const nx = enemy.x + (dx / dist) * speed * dtSec;
+        const ny = enemy.y + (dy / dist) * speed * dtSec;
+        enemy.setPosition(nx, ny);
+        enemy.body?.reset?.(nx, ny);
+      }
+      enemy.setVelocity?.(0, 0);
     }
   }
 
@@ -1610,36 +1796,64 @@ export class ArenaScene extends Phaser.Scene {
     this.introElapsedMs += deltaMs;
     const t = this.introElapsedMs;
 
-    const shoppingEnd = INTRO_CONFIG.shoppingDurationMs; // 2200
-    const flickerEnd = shoppingEnd + INTRO_CONFIG.flickerDurationMs; // 3600
-    const darkEnd = flickerEnd + INTRO_CONFIG.darkPauseDurationMs; // 4800
-    const totalMs = INTRO_CONFIG.totalDurationMs; // 5400
+    const shoppingEnd = INTRO_CONFIG.shoppingDurationMs; // 2500
+    const flickerEnd = shoppingEnd + INTRO_CONFIG.flickerDurationMs; // 4100
+    const darkEnd = flickerEnd + INTRO_CONFIG.darkPauseDurationMs; // 5500
+    const sweepEnd = darkEnd + (INTRO_CONFIG.flashlightSweepMs || 1500); // 7000
+    const totalMs = INTRO_CONFIG.totalDurationMs; // 7800
 
     if (t < shoppingEnd) {
       this.darknessAlpha = 0;
       this.flashlightOn = false;
-      const walkMs = 1650;
+
+      // Live CCTV countdown seconds: 11:59:56 -> 11:59:59 PM
+      const secStep = Math.min(3, Math.floor(t / 625));
+      if (secStep !== this._introClockStep) {
+        this._introClockStep = secStep;
+        const clockText = `11:59:${56 + secStep} PM`;
+        if (t >= 1450) {
+          this._emitIntroBeat(`closing_2_${secStep}`, {
+            phase: 'closing',
+            clockText,
+            speaker: 'CLERK',
+            line: 'Fifty percent off ramen? Best night shift perk.',
+            alert: false,
+          });
+        } else {
+          this._emitIntroBeat(`closing_1_${secStep}`, {
+            phase: 'closing',
+            clockText,
+            speaker: 'CLERK',
+            line: 'Almost clock-out time... let me grab those half-off noodles first.',
+            alert: false,
+          });
+        }
+      }
+
+      const walkMs = 1850;
       if (t < walkMs) {
-        const p = Math.min(1, t / walkMs);
+        const rawP = Math.min(1, t / walkMs);
+        // Smooth ease-out walk into the plaza
+        const p = 1 - Math.pow(1 - rawP, 2.2);
         const nx = INTRO_WALK_START.x + (SPAWN_PLAZA_CENTER.x - INTRO_WALK_START.x) * p;
-        const ny = INTRO_WALK_START.y;
+        const ny = INTRO_WALK_START.y + Math.sin(rawP * Math.PI * 4) * 3.5;
         this.player.setPosition(nx, ny);
         this.player.body?.reset?.(nx, ny);
-        this.facingAngle = 0;
-        this.aimAngle = 0;
+        this.facingAngle = Math.sin(rawP * Math.PI * 4) * 0.08;
+        this.aimAngle = this.facingAngle;
         this._introFootstepAccumMs += deltaMs;
-        if (this._introFootstepAccumMs >= 330) {
-          this._introFootstepAccumMs %= 330;
+        if (this._introFootstepAccumMs >= 310) {
+          this._introFootstepAccumMs %= 310;
           this.sfx.playFootstep(nx, nx);
         }
       } else {
         this.player.setPosition(SPAWN_PLAZA_CENTER.x, SPAWN_PLAZA_CENTER.y);
         this.player.body?.reset?.(SPAWN_PLAZA_CENTER.x, SPAWN_PLAZA_CENTER.y);
-        const turnP = Math.min(1, (t - walkMs) / 360);
+        const turnP = Math.min(1, (t - walkMs) / 420);
         this.facingAngle = -Math.PI * 0.5 * turnP;
         this.aimAngle = this.facingAngle;
       }
-      this._setIntroSpeech(t < 1150 ? 'Grabbing late-night snacks...' : 'Ooh, 50% off noodles!');
+      this._setIntroSpeech('');
     } else if (t < flickerEnd) {
       this.player.setPosition(SPAWN_PLAZA_CENTER.x, SPAWN_PLAZA_CENTER.y);
       this.player.body?.reset?.(SPAWN_PLAZA_CENTER.x, SPAWN_PLAZA_CENTER.y);
@@ -1648,59 +1862,162 @@ export class ArenaScene extends Phaser.Scene {
         this._introOutageTriggered = true;
         this.bgm.triggerPowerOutage();
         this.sfx.playPowerOutage();
-        this.cameras?.main?.shake?.(260, 0.006);
+        this.cameras?.main?.shake?.(340, 0.0072);
+        this._emitIntroBeat('outage', {
+          phase: 'outage',
+          clockText: '12:00:00 AM',
+          speaker: 'CLERK',
+          line: "Wait—why'd the lights die?! Did the security shutters just lock?!",
+          alert: true,
+        });
         this.bus?.emit(EVENTS.ALERT_TOAST, {
           id: 'intro_power_failure',
           title: 'POWER FAILURE',
-          message: 'POWER FAILURE — EMERGENCY LOCKDOWN',
+          message: 'MIDNIGHT OUTAGE — EMERGENCY SHUTTERS LOCKED',
           tone: 'danger',
         });
       }
 
       const ft = t - shoppingEnd;
-      if (ft < 160) this.darknessAlpha = 0.65;
-      else if (ft < 290) this.darknessAlpha = 0.1;
-      else if (ft < 480) this.darknessAlpha = 0.85;
-      else if (ft < 610) this.darknessAlpha = 0.15;
-      else if (ft < 830) this.darknessAlpha = 0.78;
-      else if (ft < 940) this.darknessAlpha = 0.25;
-      else this.darknessAlpha = 0.9;
+      if (ft < 150) this.darknessAlpha = 0.72;
+      else if (ft < 260) this.darknessAlpha = 0.12;
+      else if (ft < 470) this.darknessAlpha = 0.88;
+      else if (ft < 590) this.darknessAlpha = 0.18;
+      else if (ft < 840) this.darknessAlpha = 0.84;
+      else if (ft < 960) this.darknessAlpha = 0.28;
+      else if (ft < 1180) this.darknessAlpha = 0.92;
+      else this.darknessAlpha = 0.96;
 
-      this.facingAngle = -Math.PI * 0.5 + Math.sin(ft * 0.012) * 0.55;
+      // Overhead fluorescent tube electrical pops & sparks
+      if (this._introSparkIdx === 0 && ft >= 210) {
+        this._introSparkIdx = 1;
+        this._spawnIntroElectricalSpark(-105, -72);
+      } else if (this._introSparkIdx === 1 && ft >= 620) {
+        this._introSparkIdx = 2;
+        this._spawnIntroElectricalSpark(118, -46);
+      } else if (this._introSparkIdx === 2 && ft >= 1010) {
+        this._introSparkIdx = 3;
+        this._spawnIntroElectricalSpark(-42, 82);
+      }
+
+      this.facingAngle = -Math.PI * 0.5 + Math.sin(ft * 0.014) * 0.75;
       this.aimAngle = this.facingAngle;
-      this._setIntroSpeech("Wait... why'd the lights go out?!");
+      this._setIntroSpeech('?', false);
     } else if (t < darkEnd) {
       const dtDark = t - flickerEnd;
-      const clickAt = 450; // 3600 + 450 = 4050ms
-      if (dtDark < clickAt) {
-        this.darknessAlpha = 0.88;
-        this.flashlightOn = false;
-        this._setIntroSpeech('Good thing I carry this...');
-      } else {
-        if (!this._introFlashlightTriggered) {
-          this._introFlashlightTriggered = true;
-          this.sfx.playFlashlightClick();
-          this.flashlightOn = true;
-        }
-        const panP = Math.min(1, (dtDark - clickAt) / (darkEnd - flickerEnd - clickAt));
-        const sweep = -1.1 + panP * 2.05;
-        this.aimAngle = sweep;
-        this.facingAngle = sweep;
-        this.darknessAlpha = 0.88 + (INTRO_CONFIG.darknessCombatAlpha - 0.88) * panP;
-        this._setIntroSpeech('Good thing I carry this...');
+      this.darknessAlpha = 0.96;
+      this.flashlightOn = false;
+
+      if (!this._introDarkZoomStarted) {
+        this._introDarkZoomStarted = true;
+        this.cameras?.main?.zoomTo?.(1.54, 1300, 'Sine.easeInOut', true);
       }
-    } else if (t < totalMs) {
+
+      // Spawn the ambush cans early in the pitch dark so their eerie glowing eyes blink open
+      if (!this._introEnemiesSpawned && dtDark >= 240) {
+        this._introEnemiesSpawned = true;
+        this._spawnIntroStarterEnemies();
+      }
+
+      if (this._introEnemiesSpawned) {
+        this._creepIntroEnemies(deltaMs, 15);
+      }
+
+      // Stereo-panned metallic clatter & wet rustling from dark aisles
+      if (this._introRustleIdx === 0 && dtDark >= 160) {
+        this._introRustleIdx = 1;
+        this.sfx.playIntroRustle(this.player.x - 260, this.player.x);
+      } else if (this._introRustleIdx === 1 && dtDark >= 760) {
+        this._introRustleIdx = 2;
+        this.sfx.playIntroRustle(this.player.x + 280, this.player.x);
+      }
+
+      // Nervous glance left toward the sound, then right
+      this.facingAngle = dtDark < 680 ? -2.4 : 0.45;
+      this.aimAngle = this.facingAngle;
+
+      if (dtDark < 720) {
+        this._setIntroSpeech('...', false);
+        this._emitIntroBeat('dark_1', {
+          phase: 'dark',
+          clockText: '12:00:01 AM',
+          speaker: 'CLERK',
+          line: "Hello? Manager? ...Something's rattling in Aisle 4.",
+          alert: false,
+        });
+      } else {
+        this._setIntroSpeech('', false);
+        this._emitIntroBeat('dark_2', {
+          phase: 'dark',
+          clockText: '12:00:02 AM',
+          speaker: 'CLERK',
+          line: 'Good thing I keep my spare flashlight clipped on...',
+          alert: false,
+        });
+      }
+    } else if (t < sweepEnd) {
+      const dtSweep = t - darkEnd;
+      const sweepP = Math.min(1, dtSweep / Math.max(1, sweepEnd - darkEnd));
+
+      if (!this._introFlashlightTriggered) {
+        this._introFlashlightTriggered = true;
+        this.sfx.playFlashlightClick();
+        this.flashlightOn = true;
+        this.cameras?.main?.flash?.(110, 255, 246, 210, false);
+        this._addLightFlash?.(this.player.x, this.player.y, 170, 210);
+      }
       if (!this._introEnemiesSpawned) {
         this._introEnemiesSpawned = true;
         this._spawnIntroStarterEnemies();
+      }
+
+      this._creepIntroEnemies(deltaMs, 22);
+
+      // Dramatic wide flashlight reveal sweep across the creeping expired cans
+      const sweepEase = 1 - Math.pow(1 - sweepP, 1.5);
+      const sweepAngle = -1.65 + sweepEase * 3.15;
+      this.aimAngle = sweepAngle;
+      this.facingAngle = sweepAngle;
+      this.darknessAlpha = 0.96 + (INTRO_CONFIG.darknessCombatAlpha - 0.96) * Math.min(1, sweepP * 2);
+
+      if (!this._introRevealSpotted && sweepP >= 0.34) {
+        this._introRevealSpotted = true;
+        this.cameras?.main?.shake?.(180, 0.0055);
+        this.sfx.playEnemyHit('expired_can', this.player.x + 180, this.player.x);
+        this._setIntroSpeech('!', true);
+        this._emitIntroBeat('reveal', {
+          phase: 'reveal',
+          clockText: '12:00:03 AM',
+          speaker: 'CLERK',
+          line: 'WHOA—THE EXPIRED GROCERIES ARE ALIVE?! STAY BACK!',
+          alert: true,
+        });
+      }
+    } else if (t < totalMs) {
+      if (!this._introEngageZoomStarted) {
+        this._introEngageZoomStarted = true;
         this.bgm.setMode('combat');
         this._setIntroSpeech('');
+        this.cameras?.main?.zoomTo?.(
+          CAMERA_CONFIG.combatZoom,
+          Math.max(300, totalMs - sweepEnd),
+          'Sine.easeOut',
+          true
+        );
+        this._emitIntroBeat('engage', {
+          phase: 'engage',
+          clockText: '12:00:04 AM',
+          speaker: 'PA INTERCOM',
+          line: 'SHIFT OVERRIDE ACTIVE — SURVIVE UNTIL THE OPENING BELL.',
+          alert: true,
+        });
       }
       this.darknessAlpha = INTRO_CONFIG.darknessCombatAlpha;
       this.flashlightOn = true;
-      const settleP = Math.min(1, (t - darkEnd) / Math.max(1, totalMs - darkEnd));
-      this.aimAngle = 0.95 * (1 - settleP);
+      const settleP = Math.min(1, (t - sweepEnd) / Math.max(1, totalMs - sweepEnd));
+      this.aimAngle = 1.5 * (1 - settleP);
       this.facingAngle = this.aimAngle;
+      this._creepIntroEnemies(deltaMs, 28);
     } else {
       this._completeIntro(false);
       return;
@@ -1728,6 +2045,27 @@ export class ArenaScene extends Phaser.Scene {
       this._updateWeaponMounts(0);
     }
 
+    // Ensure camera cleanly settles on combat zoom & normal follow lerp (especially if skipped)
+    const cam = this.cameras?.main;
+    if (cam) {
+      cam.resetFX?.();
+      if (this.player) {
+        cam.startFollow?.(
+          this.player,
+          false,
+          CAMERA_CONFIG.followLerp,
+          CAMERA_CONFIG.followLerp
+        );
+      }
+      if (skipped) {
+        cam.setZoom?.(CAMERA_CONFIG.combatZoom);
+      } else if (cam.zoomTo) {
+        cam.zoomTo(CAMERA_CONFIG.combatZoom, 180, 'Sine.easeOut', true);
+      } else {
+        cam.setZoom?.(CAMERA_CONFIG.combatZoom);
+      }
+    }
+
     this.flashlightOn = true;
     this.darknessAlpha = INTRO_CONFIG.darknessCombatAlpha;
 
@@ -1746,6 +2084,7 @@ export class ArenaScene extends Phaser.Scene {
     this.bus?.emit(EVENTS.INTRO_COMPLETED, { skipped: Boolean(skipped) });
     this._renderDarknessOverlay();
     this._renderEnemyEyeGlows();
+    this._emitRadarUpdate();
   }
 
   // --- Main Update Loop ---
@@ -1758,6 +2097,8 @@ export class ArenaScene extends Phaser.Scene {
 
     if (this.introActive) {
       this._updateIntroSequence(clampedDeltaMs);
+      this._updateLightFlashes(clampedDeltaMs);
+      this._updateVisualCues(clampedDeltaMs);
     }
 
     this._updateWeaponMounts(clampedDeltaMs);
@@ -1765,6 +2106,16 @@ export class ArenaScene extends Phaser.Scene {
     this._renderShadows();
 
     if (!this.combatActive) {
+      // Gentle eerie CCTV camera drift on the Title Screen so the live supermarket breathes behind the UI
+      if (!this.introActive && this.runState?.phase === 'title') {
+        this._titlePanSec += clampedDeltaMs / 1000;
+        const cam = this.cameras?.main;
+        if (cam) {
+          const cx = SPAWN_PLAZA_CENTER.x + Math.sin(this._titlePanSec * 0.24) * 110;
+          const cy = SPAWN_PLAZA_CENTER.y + Math.cos(this._titlePanSec * 0.18) * 72;
+          cam.centerOn?.(cx, cy);
+        }
+      }
       this._renderDarknessOverlay();
       this._renderEnemyEyeGlows();
       return;
@@ -1806,6 +2157,9 @@ export class ArenaScene extends Phaser.Scene {
     this._updateSpawning(deltaMs);
     this._updateMilestoneBosses(deltaMs);
     this._updatePortalLifecycle(dtSec, deltaMs);
+    this._updateSupplyChests(dtSec, deltaMs);
+    this._updateTimeLoopAndEerie(dtSec);
+    this._updateBackroomsAmbience(deltaMs);
     this._updateWeapons(deltaMs);
     this._updateClearancePulse(deltaMs);
     this._updatePendingBursts(deltaMs);
@@ -1824,6 +2178,12 @@ export class ArenaScene extends Phaser.Scene {
     if (this.tickEmitAccumMs >= 100) {
       this.tickEmitAccumMs %= 100;
       this._emitWaveTick();
+    }
+
+    this.radarEmitAccumMs += deltaMs;
+    if (this.radarEmitAccumMs >= 65) {
+      this.radarEmitAccumMs %= 65;
+      this._emitRadarUpdate();
     }
   }
 
@@ -1858,6 +2218,9 @@ export class ArenaScene extends Phaser.Scene {
       floorNumber: this.floorNumber,
       waveTimeRemaining: this.waveTimeRemaining,
       combatTimeElapsed: this.combatTimeElapsed,
+      timeLoopCount: this.timeLoopCount,
+      shiftCycleSec: SHIFT_CYCLE_SEC,
+      eerieLevel: this.eerieLevel,
       nextMilestoneSec: getNextMilestoneSec(this.bossesSpawned),
       portalRemainingSec: this.activePortal ? Math.max(0, this.activePortal.remainingSec) : 0,
       nextPortalSec: this.activePortal ? 0 : Math.max(0, this.portalTimerSec),
@@ -1870,6 +2233,74 @@ export class ArenaScene extends Phaser.Scene {
             y: this.activePortal.y,
             remainingSec: Math.max(0, this.activePortal.remainingSec),
           }
+        : null,
+    });
+  }
+
+  _emitRadarUpdate() {
+    if (!this.bus || !this.player) return;
+    const px = this.player.x;
+    const py = this.player.y;
+    const floorCfg = STORE_FLOORS[this.floorId] || STORE_FLOORS.main_market;
+    const halfW = 560;
+    const halfH = 400;
+
+    const obstacles = [];
+    for (const obs of this._activeObstacles) {
+      if (
+        obs.x + obs.width < px - halfW ||
+        obs.x > px + halfW ||
+        obs.y + obs.height < py - halfH ||
+        obs.y > py + halfH
+      ) {
+        continue;
+      }
+      obstacles.push({ x: obs.x, y: obs.y, w: obs.width, h: obs.height });
+    }
+
+    const enemies = [];
+    for (const enemy of this._getLivingEnemies()) {
+      if (Math.abs(enemy.x - px) > halfW || Math.abs(enemy.y - py) > halfH) {
+        continue;
+      }
+      enemies.push({ x: enemy.x, y: enemy.y, t: enemy.enemyType });
+    }
+
+    const beacons = [];
+    for (const entry of this.loadedChunks.values()) {
+      for (const em of entry.emergencyLights || []) {
+        if (Math.abs(em.x - px) <= halfW && Math.abs(em.y - py) <= halfH) {
+          beacons.push({ x: em.x, y: em.y, rgb: em.rgb });
+        }
+      }
+    }
+
+    const chests = [];
+    for (const chest of this.supplyChests) {
+      if (!chest.active) continue;
+      if (Math.abs(chest.x - px) <= halfW && Math.abs(chest.y - py) <= halfH) {
+        chests.push({ x: chest.x, y: chest.y, isJackpot: Boolean(chest.isJackpot) });
+      }
+    }
+
+    this.bus.emit(EVENTS.RADAR_UPDATE, {
+      playerX: px,
+      playerY: py,
+      aimAngle: this.aimAngle,
+      flashlightOn: this.flashlightOn,
+      floorId: this.floorId,
+      floorCode: floorCfg.code,
+      accent: floorCfg.accent,
+      obstacles,
+      enemies,
+      beacons,
+      chests,
+      boss:
+        this.activeBoss?.active && !this.activeBoss.isDead
+          ? { x: this.activeBoss.x, y: this.activeBoss.y, name: this.activeBoss.bossName }
+          : null,
+      portal: this.activePortal
+        ? { x: this.activePortal.x, y: this.activePortal.y, floorCode: this.activePortal.floorCode }
         : null,
     });
   }
@@ -2012,7 +2443,16 @@ export class ArenaScene extends Phaser.Scene {
   _findFrontierSpawnPoint(clearanceRadius = 20, minDist = 330, maxDist = 520) {
     const px = this.player?.x ?? SPAWN_PLAZA_CENTER.x;
     const py = this.player?.y ?? SPAWN_PLAZA_CENTER.y;
-    const baseAngle = Math.random() * Math.PI * 2;
+
+    // 72% blind-spot spawn bias: enemies emerge inverse to the player's flashlight direction
+    let baseAngle;
+    if (this.flashlightOn && Math.random() < 0.72) {
+      const backAngle = this.aimAngle + Math.PI;
+      baseAngle = backAngle + (Math.random() - 0.5) * 2.15;
+    } else {
+      baseAngle = Math.random() * Math.PI * 2;
+    }
+
     const dist = minDist + Math.random() * (maxDist - minDist);
     const candX = px + Math.cos(baseAngle) * dist;
     const candY = py + Math.sin(baseAngle) * dist;
@@ -2133,6 +2573,7 @@ export class ArenaScene extends Phaser.Scene {
     sprite.hitFlashTimerMs = 0;
 
     sprite.slideDir = Math.random() < 0.5 ? -1 : 1;
+    sprite.flankSign = Math.random() < 0.5 ? -1 : 1;
     sprite.stuckCheckMs = 0;
     sprite.lastCheckX = sprite.x;
     sprite.lastCheckY = sprite.y;
@@ -2604,9 +3045,10 @@ export class ArenaScene extends Phaser.Scene {
       y,
     });
 
-    // Spawn a nearby Store Floor Portal immediately upon defeating a Mini-Boss
+    // Spawn a nearby Store Floor Portal + guaranteed Jackpot Supply Chest on Mini-Boss kill
     const nextFloorId = this._getNextFloorId();
     this._spawnPortal(nextFloorId, { x, y });
+    this._spawnSupplyChest(x + 28, y - 16, true);
     this.portalTimerSec = PORTAL_CONFIG.repeatSpawnSec;
 
     return true;
@@ -2781,6 +3223,312 @@ export class ArenaScene extends Phaser.Scene {
       loadedChunkCount: this.loadedChunks.size,
       obstacleCount: this._activeObstacles.length,
     });
+
+    // Climbing floors immediately deepens the Backrooms atmosphere & audio distortion
+    this._syncEerieLevel(true);
+  }
+
+  // --- Supply Chest Drops, Time-Distortion Loop & Backrooms Ambience ---
+
+  _ensureSupplyChestTexture() {
+    if (this.textures?.exists?.('supply_chest')) return;
+    if (typeof document === 'undefined' || !this.textures?.createCanvas) return;
+    try {
+      const tex = this.textures.createCanvas('supply_chest', 32, 26);
+      const c = tex.getContext();
+      // Dark steel crate body
+      c.fillStyle = '#18181b';
+      c.fillRect(1, 2, 30, 22);
+      // Warm golden-amber clearance crate shell
+      c.fillStyle = '#d97706';
+      c.fillRect(3, 4, 26, 18);
+      c.fillStyle = '#facc15';
+      c.fillRect(4, 5, 24, 7);
+      // Center seam + red hazard latch
+      c.fillStyle = '#18181b';
+      c.fillRect(3, 12, 26, 2);
+      c.fillStyle = '#ef4444';
+      c.fillRect(12, 9, 8, 8);
+      c.fillStyle = '#fef08a';
+      c.fillRect(14, 11, 4, 4);
+      // Corner rivets
+      c.fillStyle = '#fef3c7';
+      c.fillRect(5, 6, 2, 2);
+      c.fillRect(25, 6, 2, 2);
+      c.fillRect(5, 18, 2, 2);
+      c.fillRect(25, 18, 2, 2);
+      tex.refresh();
+    } catch {
+      // Headless/mock safe
+    }
+  }
+
+  _spawnSupplyChest(worldX, worldY, isJackpot = false) {
+    if (!isJackpot && this.supplyChests.length >= MAX_ACTIVE_CHESTS) return null;
+    this._ensureSupplyChestTexture();
+
+    const openPt = findNearestOpenPoint(this.loadedChunks, worldX, worldY, 20);
+    const key = this.textures?.exists?.('supply_chest') ? 'supply_chest' : 'fx_circle';
+    const ringColor = isJackpot ? 0xfacc15 : 0xf59e0b;
+    let ring = null;
+    if (typeof this.add.circle === 'function') {
+      ring = this.add
+        .circle(openPt.x, openPt.y, isJackpot ? 20 : 16, ringColor, 0.2)
+        .setStrokeStyle(2, ringColor, 0.85)
+        .setDepth(9);
+    }
+
+    const sprite = this.add.image(openPt.x, openPt.y, key).setDepth(11);
+    sprite.setScale(isJackpot ? 1.15 : 0.96);
+
+    const chest = {
+      x: openPt.x,
+      y: openPt.y,
+      baseY: openPt.y,
+      isJackpot: Boolean(isJackpot),
+      active: true,
+      phase: Math.random() * Math.PI * 2,
+      ttlSec: isJackpot ? 95 : 65,
+      sprite,
+      ring,
+    };
+    this.supplyChests.push(chest);
+    this._spawnSparks(openPt.x, openPt.y, 0xfacc15, 8);
+    this._addLightFlash(openPt.x, openPt.y, 110, 200);
+    return chest;
+  }
+
+  _updateSupplyChests(dtSec, deltaMs) {
+    this.chestSpawnTimerSec -= dtSec;
+    if (this.chestSpawnTimerSec <= 0) {
+      this.chestSpawnTimerSec = CHEST_REPEAT_SPAWN_SEC;
+      if (this.supplyChests.length < MAX_ACTIVE_CHESTS && this.player) {
+        const angle = Math.random() * Math.PI * 2;
+        const dist = 220 + Math.random() * 190;
+        const cx = this.player.x + Math.cos(angle) * dist;
+        const cy = this.player.y + Math.sin(angle) * dist;
+        const isJackpot = Math.random() < 0.35;
+        this._spawnSupplyChest(cx, cy, isJackpot);
+        this.bus?.emit(EVENTS.ALERT_TOAST, {
+          title: 'SUPPLY DROP',
+          message: isJackpot
+            ? 'JACKPOT SUPPLY CHEST spotted nearby — check your Aisle Radar!'
+            : 'Clearance Supply Chest dropped in a dark aisle!',
+          tone: 'info',
+        });
+      }
+    }
+
+    if (!this.player || this.supplyChests.length === 0) return;
+    const px = this.player.x;
+    const py = this.player.y;
+
+    for (let i = this.supplyChests.length - 1; i >= 0; i -= 1) {
+      const chest = this.supplyChests[i];
+      if (!chest.active) {
+        this.supplyChests.splice(i, 1);
+        continue;
+      }
+
+      chest.ttlSec -= dtSec;
+      chest.phase += deltaMs * 0.0045;
+
+      // Subtle floating hover + pulsing golden ring
+      const bob = Math.sin(chest.phase) * 2.5;
+      chest.sprite?.setPosition?.(chest.x, chest.baseY + bob);
+      if (chest.ring) {
+        const pulse = 0.92 + Math.sin(chest.phase * 1.4) * 0.14;
+        chest.ring.setScale(pulse);
+      }
+
+      if (chest.ttlSec <= 0) {
+        chest.active = false;
+        chest.sprite?.destroy?.();
+        chest.ring?.destroy?.();
+        this.supplyChests.splice(i, 1);
+        continue;
+      }
+
+      if (Math.hypot(px - chest.x, py - chest.y) <= 34) {
+        this._collectSupplyChest(chest);
+        this.supplyChests.splice(i, 1);
+      }
+    }
+  }
+
+  _collectSupplyChest(chest) {
+    chest.active = false;
+    const { x, y, isJackpot } = chest;
+    chest.sprite?.destroy?.();
+    chest.ring?.destroy?.();
+
+    this.sfx.playChestOpen(isJackpot);
+    this._spawnSparks(x, y, 0xfacc15, isJackpot ? 16 : 11);
+    this._spawnFlare(x, y, 0xfde047, isJackpot ? 78 : 56);
+    this._addLightFlash(x, y, 150, 260);
+    this.activeRingCues.push({
+      x,
+      y,
+      radius: 18,
+      maxGrow: 44,
+      color: 0xfacc15,
+      lineWidth: 3,
+      ttlMs: 320,
+      maxTtlMs: 320,
+    });
+
+    if (isJackpot) {
+      this._spawnFloatingText(x, y - 20, 'JACKPOT CHEST! +$25 · +25HP', '#fde047');
+      this.runState?.collectChest?.({
+        credits: 25,
+        heal: 25,
+        openDraft: true,
+        title: 'SUPPLY CHEST JACKPOT!',
+      });
+    } else {
+      this._spawnFloatingText(x, y - 20, '+$32 · +22HP · +18XP', '#a3e635');
+      this.runState?.collectChest?.({
+        credits: 32,
+        heal: 22,
+        xp: 18,
+        openDraft: false,
+      });
+      this.bus?.emit(EVENTS.ALERT_TOAST, {
+        title: 'SUPPLY CHEST',
+        message: 'Recovered +32 cr, +22 HP & +18 XP from clearance crate!',
+        tone: 'info',
+      });
+    }
+    this.bus?.emit(EVENTS.CHEST_OPENED, { x, y, isJackpot });
+  }
+
+  _syncEerieLevel(announce = false) {
+    if (typeof this._debugEerieOverride === 'number') {
+      return;
+    }
+    const playerLevel = this.runState?.level || 1;
+    const targetLevel = Math.min(
+      4,
+      Math.max(0, (this.floorNumber - 1) + this.timeLoopCount + Math.floor((playerLevel - 1) / 3))
+    );
+    if (targetLevel === this.eerieLevel) return;
+
+    const increased = targetLevel > this.eerieLevel;
+    this.eerieLevel = targetLevel;
+    this.bgm.setEerieLevel(targetLevel);
+    this.sfx.setEerieLevel(targetLevel);
+    this.bus?.emit(EVENTS.EERIE_UPDATED, {
+      eerieLevel: targetLevel,
+      floorNumber: this.floorNumber,
+      loopCount: this.timeLoopCount,
+    });
+
+    if (increased && announce && targetLevel >= 1) {
+      const msg =
+        EERIE_PA_MESSAGES[Math.min(EERIE_PA_MESSAGES.length - 1, targetLevel - 1)];
+      this.bus?.emit(EVENTS.ALERT_TOAST, {
+        title: 'ANOMALY DETECTED',
+        message: msg,
+        tone: targetLevel >= 3 ? 'danger' : 'warning',
+      });
+    }
+  }
+
+  _updateTimeLoopAndEerie() {
+    this._syncEerieLevel(true);
+
+    const cycleElapsed = this.combatTimeElapsed - this.timeLoopCount * SHIFT_CYCLE_SEC;
+    // Build false hope right before 06:00 AM
+    if (cycleElapsed >= SHIFT_CYCLE_SEC - 10 && this._sixAmWarnedCycle < this.timeLoopCount) {
+      this._sixAmWarnedCycle = this.timeLoopCount;
+      this.bus?.emit(EVENTS.ALERT_TOAST, {
+        title: 'PA ANNOUNCEMENT',
+        message:
+          this.timeLoopCount === 0
+            ? '05:55 AM — Opening bell in 10 seconds! Hold out!'
+            : '05:55 AM — Attempting morning override again...',
+        tone: 'info',
+      });
+    }
+
+    // 06:00 AM Distortion Twist -> violently rewinds back to 12:00 AM!
+    if (cycleElapsed >= SHIFT_CYCLE_SEC) {
+      this.timeLoopCount += 1;
+      this._syncEerieLevel(false);
+      this.sfx.playTimeDistortion();
+      this.cameras?.main?.shake?.(440, 0.0088);
+      this.cameras?.main?.flash?.(280, 155, 28, 72, false);
+      this._flashlightFlickerMs = 680;
+
+      const loopNum = this.timeLoopCount + 1;
+      this.bus?.emit(EVENTS.TIME_DISTORTION, {
+        loopNumber: loopNum,
+        eerieLevel: this.eerieLevel,
+      });
+      this.bus?.emit(EVENTS.ALERT_TOAST, {
+        title: 'TIME ANOMALY',
+        message: `06:00 AM REJECTED // LOOP #${loopNum} — CLOCK RESET TO 12:00 AM`,
+        tone: 'danger',
+        silent: true,
+      });
+    }
+  }
+
+  _updateBackroomsAmbience(deltaMs) {
+    // Periodic eerie stereo ambient groans / tube whines scaling with eerieLevel
+    this._eerieAmbienceTimerMs -= deltaMs;
+    if (this._eerieAmbienceTimerMs <= 0) {
+      const baseInterval = Math.max(4200, 11500 - this.eerieLevel * 1700);
+      this._eerieAmbienceTimerMs = baseInterval + Math.random() * 4500;
+      const panOffset = (Math.random() < 0.5 ? -1 : 1) * (180 + Math.random() * 220);
+      this.sfx.playEerieAmbience(
+        this.eerieLevel,
+        (this.player?.x ?? SPAWN_PLAZA_CENTER.x) + panOffset,
+        this.player?.x ?? SPAWN_PLAZA_CENTER.x
+      );
+    }
+
+    // Occasional eerie flashlight micro-flicker at higher Backrooms levels
+    if (this._flashlightFlickerMs > 0) {
+      this._flashlightFlickerMs = Math.max(0, this._flashlightFlickerMs - deltaMs);
+      this._flashlightFlickerDim =
+        Math.sin(this.lightPhaseSec * 48) > 0 ? 0.32 : 0.88;
+      if (this._flashlightFlickerMs === 0) {
+        this._flashlightFlickerDim = 1;
+      }
+    } else if (this.eerieLevel >= 1 && Math.random() < (0.00022 * this.eerieLevel * deltaMs)) {
+      this._flashlightFlickerMs = 150 + Math.random() * 190;
+    }
+
+    // Floating dust / cold freezer motes drifting subtly in the air
+    this._ambientDustAccumMs += deltaMs;
+    if (this._ambientDustAccumMs >= 320 && this.player && this.fxParticles.length < 48) {
+      this._ambientDustAccumMs = 0;
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 40 + Math.random() * 220;
+      const mx = this.player.x + Math.cos(ang) * dist;
+      const my = this.player.y + Math.sin(ang) * dist;
+      const moteColor =
+        this.eerieLevel >= 2
+          ? 0xd9f99d
+          : this.floorId === 'cold_storage'
+            ? 0xbae6fd
+            : 0xfef3c7;
+      const sprite = this.add.image(mx, my, 'fx_circle').setDepth(17).setTint(moteColor);
+      sprite.setBlendMode?.(Phaser.BlendModes.ADD);
+      const scale = (3 + Math.random() * 3.5) / (sprite.width || 512);
+      sprite.setScale(scale);
+      const ttlMs = 1400 + Math.random() * 900;
+      this.fxParticles.push({
+        sprite,
+        vx: (Math.random() - 0.5) * 14,
+        vy: -5 - Math.random() * 10,
+        ttlMs,
+        maxTtlMs: ttlMs,
+        startAlpha: 0.28 + this.eerieLevel * 0.04,
+        growRate: 0,
+      });
+    }
   }
 
   // --- Weapons & Clearance Pulse ---
@@ -3626,6 +4374,13 @@ export class ArenaScene extends Phaser.Scene {
 
     enemy.destroy();
 
+    // Rare Supply Chest drop from bulky/elite enemies
+    const chestChance =
+      enemyType === 'frozen_meal' ? 0.16 : enemyType === 'spoiled_soda' ? 0.07 : 0;
+    if (chestChance > 0 && Math.random() < chestChance && this.supplyChests.length < MAX_ACTIVE_CHESTS) {
+      this._spawnSupplyChest(x, y, Math.random() < 0.25);
+    }
+
     this.bus?.emit(EVENTS.ENEMY_DEFEATED, {
       type: enemyType,
       credits,
@@ -3791,12 +4546,53 @@ export class ArenaScene extends Phaser.Scene {
 
   _steerTowardPlayer(enemy, deltaMs, px, py, speed) {
     const slowMult = enemy.slowTimerMs > 0 ? (enemy.slowFactor || 0.62) : 1;
-    const effectiveSpeed = speed * slowMult;
-    const dx = px - enemy.x;
-    const dy = py - enemy.y;
-    const dist = Math.hypot(dx, dy) || 1;
-    let vx = (dx / dist) * effectiveSpeed;
-    let vy = (dy / dist) * effectiveSpeed;
+    let effectiveSpeed = speed * slowMult;
+    const dxToPlayer = px - enemy.x;
+    const dyToPlayer = py - enemy.y;
+    const dist = Math.hypot(dxToPlayer, dyToPlayer) || 1;
+
+    // Inverse-flashlight shadow flanking AI:
+    // Enemies caught in the flashlight beam peel wide to circle behind the player's back,
+    // while enemies stalking from behind the flashlight gain an eerie ambush speed boost.
+    let targetX = px;
+    let targetY = py;
+    if (this.flashlightOn) {
+      const angFromPlayer = Math.atan2(enemy.y - py, enemy.x - px);
+      const beamDelta = Math.abs(Phaser.Math.Angle.Wrap(angFromPlayer - this.aimAngle));
+      const inLightCone = beamDelta < 0.62 && dist < 405;
+      const inRearBlindSpot = beamDelta > 1.72;
+      const flankSign = enemy.flankSign || 1;
+
+      if (enemy.enemyType !== 'frozen_meal') {
+        if (inLightCone && dist > 86) {
+          // Peel wide around the cone edge toward the player's blind spot behind them
+          const flankAngle = this.aimAngle + flankSign * (Math.PI * 0.8);
+          const orbitR = Math.max(82, Math.min(185, dist * 0.78));
+          targetX = px + Math.cos(flankAngle) * orbitR;
+          targetY = py + Math.sin(flankAngle) * orbitR;
+          if (beamDelta < 0.3) {
+            effectiveSpeed *= 0.9;
+          }
+        } else if (!inRearBlindSpot && dist > 102) {
+          // Curve behind the player's back (inverse of flashlight direction)
+          const backAngle = this.aimAngle + Math.PI;
+          const leadDist = Math.min(82, dist * 0.42);
+          targetX = px + Math.cos(backAngle) * leadDist;
+          targetY = py + Math.sin(backAngle) * leadDist;
+        } else if (inRearBlindSpot) {
+          // Creeping from the dark blind spot behind the player -> faster rear ambush!
+          effectiveSpeed *= 1.16 + this.eerieLevel * 0.025;
+        }
+      } else if (inRearBlindSpot) {
+        effectiveSpeed *= 1.08;
+      }
+    }
+
+    const dx = targetX - enemy.x;
+    const dy = targetY - enemy.y;
+    const tDist = Math.hypot(dx, dy) || 1;
+    let vx = (dx / tDist) * effectiveSpeed;
+    let vy = (dy / tDist) * effectiveSpeed;
 
     const body = enemy.body;
     if (body) {
@@ -3806,11 +4602,11 @@ export class ArenaScene extends Phaser.Scene {
       if (blockedX) {
         const tangentY = Math.abs(dy) > 12 ? Math.sign(dy) : enemy.slideDir;
         vy = tangentY * effectiveSpeed;
-        vx = (dx / dist) * effectiveSpeed * 0.2;
+        vx = (dx / tDist) * effectiveSpeed * 0.2;
       } else if (blockedY) {
         const tangentX = Math.abs(dx) > 12 ? Math.sign(dx) : enemy.slideDir;
         vx = tangentX * effectiveSpeed;
-        vy = (dy / dist) * effectiveSpeed * 0.2;
+        vy = (dy / tDist) * effectiveSpeed * 0.2;
       }
 
       enemy.stuckCheckMs += deltaMs;
@@ -3818,6 +4614,7 @@ export class ArenaScene extends Phaser.Scene {
         const moved = Math.hypot(enemy.x - enemy.lastCheckX, enemy.y - enemy.lastCheckY);
         if (moved < 4) {
           enemy.slideDir *= -1;
+          enemy.flankSign = -(enemy.flankSign || 1);
         }
         enemy.lastCheckX = enemy.x;
         enemy.lastCheckY = enemy.y;
@@ -3833,7 +4630,15 @@ export class ArenaScene extends Phaser.Scene {
     const dist = Math.hypot(px - enemy.x, py - enemy.y);
 
     if (enemy.aiState === 'approach') {
-      if (dist <= def.triggerRange && this._hasLineOfSight(enemy.x, enemy.y, px, py)) {
+      const angFromPlayer = Math.atan2(enemy.y - py, enemy.x - px);
+      const beamDelta = Math.abs(Phaser.Math.Angle.Wrap(angFromPlayer - this.aimAngle));
+      // Prefer flanking out of the player's direct flashlight cone before launching a rear/side charge
+      const preferFlankFirst = this.flashlightOn && beamDelta < 0.44 && dist > 145;
+      if (
+        !preferFlankFirst &&
+        dist <= def.triggerRange &&
+        this._hasLineOfSight(enemy.x, enemy.y, px, py)
+      ) {
         enemy.aiState = 'windup';
         enemy.aiTimerMs = def.windupMs;
         enemy.chargeAngle = Math.atan2(py - enemy.y, px - enemy.x);
@@ -4394,7 +5199,12 @@ export class ArenaScene extends Phaser.Scene {
 
     ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = `rgba(4, 6, 16, ${Math.max(0, Math.min(1, this.darknessAlpha))})`;
+    // Escalate shadow atmosphere from midnight-navy to sickly Backrooms fluorescent gloom
+    const eerie = this.eerieLevel || 0;
+    const darkR = eerie >= 3 ? 16 : eerie >= 1 ? 11 : 4;
+    const darkG = eerie >= 3 ? 12 : eerie >= 1 ? 12 : 6;
+    const darkB = eerie >= 3 ? 7 : eerie >= 1 ? 7 : 16;
+    ctx.fillStyle = `rgba(${darkR}, ${darkG}, ${darkB}, ${Math.max(0, Math.min(1, this.darknessAlpha))})`;
     ctx.fillRect(0, 0, W, H);
 
     if (tintCtx) {
@@ -4410,11 +5220,11 @@ export class ArenaScene extends Phaser.Scene {
     const psy = toSY(py);
     const obstacles = this._activeObstacles;
 
-    // 1. Raycasted 360° personal visibility aura around player (stops cleanly at shelf walls)
-    const auraWorldR = 112;
+    // 1. Tight raycasted 360° personal visibility aura around player (stops cleanly at shelf walls)
+    const auraWorldR = 72;
     const auraScreenR = auraWorldR * scaleFactor;
     const auraPoly = computeRaycastCircle(px, py, auraWorldR, obstacles, {
-      revealDepthPx: 8,
+      revealDepthPx: 5,
       arcSteps: 28,
     });
 
@@ -4424,14 +5234,14 @@ export class ArenaScene extends Phaser.Scene {
       const auraGrad = ctx.createRadialGradient(
         psx,
         psy,
-        auraScreenR * 0.2,
+        auraScreenR * 0.16,
         psx,
         psy,
         auraScreenR
       );
-      auraGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
-      auraGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0.82)');
-      auraGrad.addColorStop(0.82, 'rgba(0, 0, 0, 0.28)');
+      auraGrad.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
+      auraGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0.44)');
+      auraGrad.addColorStop(0.84, 'rgba(0, 0, 0, 0.12)');
       auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       ctx.fillStyle = auraGrad;
       ctx.beginPath();
@@ -4444,10 +5254,10 @@ export class ArenaScene extends Phaser.Scene {
       tintCtx.save();
       if (this._traceRaycastPoly(tintCtx, auraPoly, toSX, toSY, false)) {
         tintCtx.clip();
-        const auraTint = tintCtx.createRadialGradient(psx, psy, 6, psx, psy, auraScreenR);
-        auraTint.addColorStop(0, `rgba(255, 234, 195, ${0.15 * tintStrength})`);
-        auraTint.addColorStop(0.6, `rgba(255, 212, 155, ${0.06 * tintStrength})`);
-        auraTint.addColorStop(1, 'rgba(255, 212, 155, 0)');
+        const auraTint = tintCtx.createRadialGradient(psx, psy, 4, psx, psy, auraScreenR);
+        auraTint.addColorStop(0, `rgba(255, 226, 180, ${0.07 * tintStrength})`);
+        auraTint.addColorStop(0.6, `rgba(255, 200, 138, ${0.03 * tintStrength})`);
+        auraTint.addColorStop(1, 'rgba(255, 200, 138, 0)');
         tintCtx.fillStyle = auraTint;
         tintCtx.beginPath();
         tintCtx.arc(psx, psy, auraScreenR, 0, Math.PI * 2);
@@ -4456,14 +5266,14 @@ export class ArenaScene extends Phaser.Scene {
       tintCtx.restore();
     }
 
-    // 2. Raycasted Directional Flashlight Cone (crisp wall shadows + warm volumetric beam)
+    // 2. Focused Raycasted Directional Flashlight Cone (crisp wall shadows + warm beam)
     if (this.flashlightOn) {
-      const coneWorldReach = 435;
+      const coneWorldReach = 375;
       const coneScreenReach = coneWorldReach * scaleFactor;
       const aim = this.aimAngle;
-      const halfCone = 0.56;
+      const halfCone = 0.49;
       const conePoly = computeRaycastCone(px, py, aim, halfCone, coneWorldReach, obstacles, {
-        revealDepthPx: 10,
+        revealDepthPx: 7,
         arcSteps: 28,
       });
 
@@ -4471,18 +5281,19 @@ export class ArenaScene extends Phaser.Scene {
       const lampOy = toSY(py + Math.sin(aim) * 6);
 
       ctx.save();
+      const beamDim = this._flashlightFlickerDim || 1;
       if (this._traceRaycastPoly(ctx, conePoly, toSX, toSY, true)) {
         ctx.clip();
         for (const [halfRad, maxAlpha, reachMult] of [
-          [halfCone, 0.72, 1.0],
-          [0.41, 0.96, 0.98],
-          [0.26, 1.0, 0.94],
+          [halfCone, 0.54 * beamDim, 1.0],
+          [0.36, 0.86 * beamDim, 0.96],
+          [0.22, 0.96 * beamDim, 0.9],
         ]) {
           const r = coneScreenReach * reachMult;
-          const grad = ctx.createRadialGradient(lampOx, lampOy, 8, lampOx, lampOy, r);
+          const grad = ctx.createRadialGradient(lampOx, lampOy, 6, lampOx, lampOy, r);
           grad.addColorStop(0, `rgba(0, 0, 0, ${maxAlpha})`);
-          grad.addColorStop(0.5, `rgba(0, 0, 0, ${maxAlpha * 0.9})`);
-          grad.addColorStop(0.82, `rgba(0, 0, 0, ${maxAlpha * 0.38})`);
+          grad.addColorStop(0.45, `rgba(0, 0, 0, ${maxAlpha * 0.84})`);
+          grad.addColorStop(0.8, `rgba(0, 0, 0, ${maxAlpha * 0.3})`);
           grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
           ctx.fillStyle = grad;
           ctx.beginPath();
@@ -4506,9 +5317,9 @@ export class ArenaScene extends Phaser.Scene {
             lampOy,
             coneScreenReach
           );
-          beamTint.addColorStop(0, `rgba(255, 236, 194, ${0.28 * tintStrength})`);
-          beamTint.addColorStop(0.42, `rgba(255, 214, 148, ${0.14 * tintStrength})`);
-          beamTint.addColorStop(0.8, `rgba(251, 191, 36, ${0.05 * tintStrength})`);
+          beamTint.addColorStop(0, `rgba(255, 232, 186, ${0.14 * tintStrength})`);
+          beamTint.addColorStop(0.42, `rgba(255, 206, 140, ${0.07 * tintStrength})`);
+          beamTint.addColorStop(0.8, `rgba(251, 191, 36, ${0.025 * tintStrength})`);
           beamTint.addColorStop(1, 'rgba(251, 191, 36, 0)');
           tintCtx.fillStyle = beamTint;
           tintCtx.beginPath();
@@ -4521,7 +5332,7 @@ export class ArenaScene extends Phaser.Scene {
       }
     }
 
-    // 3. Raycasted Emergency Exit & Aisle Accent Lights (deep crimson/cyan shadow pools)
+    // 3. Subtle Raycasted Emergency Exit & Aisle Accent Lights
     const maxEmDist = Math.hypot(viewW, viewH) * 0.65;
     for (const entry of this.loadedChunks.values()) {
       for (const em of entry.emergencyLights || []) {
@@ -4531,10 +5342,10 @@ export class ArenaScene extends Phaser.Scene {
         ) {
           continue;
         }
-        const pulse = 0.82 + 0.18 * Math.sin(this.lightPhaseSec * 2.6 + em.phase);
+        const pulse = 0.8 + 0.2 * Math.sin(this.lightPhaseSec * 2.5 + em.phase);
         const emPoly = computeRaycastCircle(em.x, em.y, em.radius, obstacles, {
-          revealDepthPx: 8,
-          arcSteps: 22,
+          revealDepthPx: 5,
+          arcSteps: 20,
         });
         const esx = toSX(em.x);
         const esy = toSY(em.y);
@@ -4543,9 +5354,9 @@ export class ArenaScene extends Phaser.Scene {
         ctx.save();
         if (this._traceRaycastPoly(ctx, emPoly, toSX, toSY, false)) {
           ctx.clip();
-          const emGrad = ctx.createRadialGradient(esx, esy, 4, esx, esy, esr);
-          emGrad.addColorStop(0, `rgba(0, 0, 0, ${0.58 * pulse})`);
-          emGrad.addColorStop(0.52, `rgba(0, 0, 0, ${0.26 * pulse})`);
+          const emGrad = ctx.createRadialGradient(esx, esy, 3, esx, esy, esr);
+          emGrad.addColorStop(0, `rgba(0, 0, 0, ${0.32 * pulse})`);
+          emGrad.addColorStop(0.52, `rgba(0, 0, 0, ${0.13 * pulse})`);
           emGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
           ctx.fillStyle = emGrad;
           ctx.beginPath();
@@ -4560,8 +5371,8 @@ export class ArenaScene extends Phaser.Scene {
           if (this._traceRaycastPoly(tintCtx, emPoly, toSX, toSY, false)) {
             tintCtx.clip();
             const cGrad = tintCtx.createRadialGradient(esx, esy, 2, esx, esy, esr);
-            cGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${0.38 * pulse * tintStrength})`);
-            cGrad.addColorStop(0.5, `rgba(${r}, ${g}, ${b}, ${0.16 * pulse * tintStrength})`);
+            cGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${0.22 * pulse * tintStrength})`);
+            cGrad.addColorStop(0.5, `rgba(${r}, ${g}, ${b}, ${0.09 * pulse * tintStrength})`);
             cGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
             tintCtx.fillStyle = cGrad;
             tintCtx.beginPath();
@@ -4571,11 +5382,89 @@ export class ArenaScene extends Phaser.Scene {
           tintCtx.restore();
         }
       }
+
+      // 3b. Faint built-in rack & cooler shelf lights (moody pockets down dark aisles)
+      for (const rl of entry.rackLights || []) {
+        if (
+          Math.abs(rl.x - viewCenterX) > maxEmDist ||
+          Math.abs(rl.y - viewCenterY) > maxEmDist
+        ) {
+          continue;
+        }
+        const wave = Math.sin(this.lightPhaseSec * (rl.erratic ? 7.4 : 2.1) + rl.phase);
+        const unstableDrop =
+          rl.erratic && (this.eerieLevel >= 1 || wave < -0.82) && Math.sin(this.lightPhaseSec * 23 + rl.phase) > 0.72
+            ? 0.35
+            : 1;
+        const flick = (0.78 + 0.22 * wave) * unstableDrop;
+        const rsx = toSX(rl.x);
+        const rsy = toSY(rl.y);
+        const rsr = rl.radius * scaleFactor;
+
+        const rGrad = ctx.createRadialGradient(rsx, rsy, 2, rsx, rsy, rsr);
+        rGrad.addColorStop(0, `rgba(0, 0, 0, ${0.34 * flick})`);
+        rGrad.addColorStop(0.55, `rgba(0, 0, 0, ${0.14 * flick})`);
+        rGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = rGrad;
+        ctx.beginPath();
+        ctx.arc(rsx, rsy, rsr, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (tintCtx) {
+          // Shift rack tint subtly toward sickly Backrooms fluorescent amber at higher eerie levels
+          const [baseR, baseG, baseB] = rl.rgb;
+          const r = this.eerieLevel >= 2 ? Math.round(baseR * 0.75 + 58) : baseR;
+          const g = this.eerieLevel >= 2 ? Math.round(baseG * 0.8 + 46) : baseG;
+          const b = this.eerieLevel >= 2 ? Math.round(baseB * 0.45) : baseB;
+          const rtGrad = tintCtx.createRadialGradient(rsx, rsy, 2, rsx, rsy, rsr);
+          rtGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${0.17 * flick * tintStrength})`);
+          rtGrad.addColorStop(0.6, `rgba(${r}, ${g}, ${b}, ${0.06 * flick * tintStrength})`);
+          rtGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+          tintCtx.fillStyle = rtGrad;
+          tintCtx.beginPath();
+          tintCtx.arc(rsx, rsy, rsr, 0, Math.PI * 2);
+          tintCtx.fill();
+        }
+      }
+    }
+
+    // 3c. Warm Golden Supply Chest Glimmers in the Dark
+    for (const chest of this.supplyChests) {
+      if (!chest.active) continue;
+      if (
+        Math.abs(chest.x - viewCenterX) > maxEmDist ||
+        Math.abs(chest.y - viewCenterY) > maxEmDist
+      ) {
+        continue;
+      }
+      const pulse = 0.82 + 0.18 * Math.sin(this.lightPhaseSec * 4.2 + chest.phase);
+      const csx = toSX(chest.x);
+      const csy = toSY(chest.y);
+      const csr = (chest.isJackpot ? 88 : 70) * scaleFactor;
+      const cGrad = ctx.createRadialGradient(csx, csy, 3, csx, csy, csr);
+      cGrad.addColorStop(0, `rgba(0, 0, 0, ${0.58 * pulse})`);
+      cGrad.addColorStop(0.55, `rgba(0, 0, 0, ${0.24 * pulse})`);
+      cGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = cGrad;
+      ctx.beginPath();
+      ctx.arc(csx, csy, csr, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (tintCtx) {
+        const ctGrad = tintCtx.createRadialGradient(csx, csy, 2, csx, csy, csr);
+        ctGrad.addColorStop(0, `rgba(250, 204, 21, ${0.28 * pulse * tintStrength})`);
+        ctGrad.addColorStop(0.6, `rgba(245, 158, 11, ${0.1 * pulse * tintStrength})`);
+        ctGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
+        tintCtx.fillStyle = ctGrad;
+        tintCtx.beginPath();
+        tintCtx.arc(csx, csy, csr, 0, Math.PI * 2);
+        tintCtx.fill();
+      }
     }
 
     // 4. Raycasted Escalator Portal cyan beacon cutout
     if (this.activePortal) {
-      const portalWorldR = 130;
+      const portalWorldR = 105;
       const prx = toSX(this.activePortal.x);
       const pry = toSY(this.activePortal.y);
       const prr = portalWorldR * scaleFactor;
@@ -4584,15 +5473,15 @@ export class ArenaScene extends Phaser.Scene {
         this.activePortal.y,
         portalWorldR,
         obstacles,
-        { revealDepthPx: 8, arcSteps: 22 }
+        { revealDepthPx: 5, arcSteps: 20 }
       );
 
       ctx.save();
       if (this._traceRaycastPoly(ctx, portalPoly, toSX, toSY, false)) {
         ctx.clip();
-        const portalGrad = ctx.createRadialGradient(prx, pry, 10, prx, pry, prr);
-        portalGrad.addColorStop(0, 'rgba(0, 0, 0, 0.94)');
-        portalGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.45)');
+        const portalGrad = ctx.createRadialGradient(prx, pry, 8, prx, pry, prr);
+        portalGrad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+        portalGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.3)');
         portalGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
         ctx.fillStyle = portalGrad;
         ctx.beginPath();
@@ -4605,8 +5494,8 @@ export class ArenaScene extends Phaser.Scene {
         tintCtx.save();
         if (this._traceRaycastPoly(tintCtx, portalPoly, toSX, toSY, false)) {
           tintCtx.clip();
-          const pTint = tintCtx.createRadialGradient(prx, pry, 6, prx, pry, prr);
-          pTint.addColorStop(0, `rgba(56, 189, 248, ${0.34 * tintStrength})`);
+          const pTint = tintCtx.createRadialGradient(prx, pry, 4, prx, pry, prr);
+          pTint.addColorStop(0, `rgba(56, 189, 248, ${0.22 * tintStrength})`);
           pTint.addColorStop(1, 'rgba(56, 189, 248, 0)');
           tintCtx.fillStyle = pTint;
           tintCtx.beginPath();
@@ -4619,7 +5508,7 @@ export class ArenaScene extends Phaser.Scene {
 
     // 5. Raycasted Mini-Boss eerie aura cutout
     if (this.activeBoss?.active && !this.activeBoss.isDead) {
-      const bossWorldR = 96;
+      const bossWorldR = 78;
       const brx = toSX(this.activeBoss.x);
       const bry = toSY(this.activeBoss.y);
       const brr = bossWorldR * scaleFactor;
@@ -4628,15 +5517,15 @@ export class ArenaScene extends Phaser.Scene {
         this.activeBoss.y,
         bossWorldR,
         obstacles,
-        { revealDepthPx: 8, arcSteps: 20 }
+        { revealDepthPx: 5, arcSteps: 18 }
       );
 
       ctx.save();
       if (this._traceRaycastPoly(ctx, bossPoly, toSX, toSY, false)) {
         ctx.clip();
-        const bossGrad = ctx.createRadialGradient(brx, bry, 8, brx, bry, brr);
-        bossGrad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
-        bossGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.28)');
+        const bossGrad = ctx.createRadialGradient(brx, bry, 6, brx, bry, brr);
+        bossGrad.addColorStop(0, 'rgba(0, 0, 0, 0.48)');
+        bossGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.18)');
         bossGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
         ctx.fillStyle = bossGrad;
         ctx.beginPath();
@@ -4650,10 +5539,10 @@ export class ArenaScene extends Phaser.Scene {
     for (const flash of this.lightFlashes) {
       const fx = toSX(flash.x);
       const fy = toSY(flash.y);
-      const fr = Math.max(14, flash.radius * scaleFactor);
+      const fr = Math.max(12, flash.radius * scaleFactor);
       const ratio = Math.max(0, flash.ttlMs / flash.maxTtlMs);
       const flashPoly = computeRaycastCircle(flash.x, flash.y, flash.radius, obstacles, {
-        revealDepthPx: 8,
+        revealDepthPx: 6,
         arcSteps: 18,
       });
 
@@ -4661,8 +5550,8 @@ export class ArenaScene extends Phaser.Scene {
       if (this._traceRaycastPoly(ctx, flashPoly, toSX, toSY, false)) {
         ctx.clip();
         const fGrad = ctx.createRadialGradient(fx, fy, 4, fx, fy, fr);
-        fGrad.addColorStop(0, `rgba(0, 0, 0, ${0.9 * ratio})`);
-        fGrad.addColorStop(0.55, `rgba(0, 0, 0, ${0.42 * ratio})`);
+        fGrad.addColorStop(0, `rgba(0, 0, 0, ${0.68 * ratio})`);
+        fGrad.addColorStop(0.55, `rgba(0, 0, 0, ${0.28 * ratio})`);
         fGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
         ctx.fillStyle = fGrad;
         ctx.beginPath();
@@ -4676,7 +5565,7 @@ export class ArenaScene extends Phaser.Scene {
         if (this._traceRaycastPoly(tintCtx, flashPoly, toSX, toSY, false)) {
           tintCtx.clip();
           const ftGrad = tintCtx.createRadialGradient(fx, fy, 4, fx, fy, fr);
-          ftGrad.addColorStop(0, `rgba(253, 224, 71, ${0.32 * ratio * tintStrength})`);
+          ftGrad.addColorStop(0, `rgba(253, 224, 71, ${0.2 * ratio * tintStrength})`);
           ftGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
           tintCtx.fillStyle = ftGrad;
           tintCtx.beginPath();
@@ -4899,6 +5788,9 @@ export class ArenaScene extends Phaser.Scene {
       },
       weapons: this.playerStats.weapons.slice(0, MAX_WEAPONS).map((w) => ({ ...w })),
       activePuddlesCount: this.activePuddles.length,
+      supplyChestsCount: this.supplyChests.filter((c) => c.active).length,
+      eerieLevel: this.eerieLevel,
+      timeLoopCount: this.timeLoopCount,
       enemiesCount: living.length,
       enemyCount: living.length,
       enemyShelfOverlaps: this._countEnemyShelfOverlaps(),
@@ -4990,6 +5882,97 @@ export class ArenaScene extends Phaser.Scene {
   debugDamagePlayer(amount) {
     if (!this.combatActive) return;
     this._applyPlayerDamage(amount);
+  }
+
+  debugSpawnChest(isJackpot = false) {
+    if (!this.combatActive || !this.player) return null;
+    const ang = this.aimAngle;
+    const tx = this.player.x + Math.cos(ang) * 95;
+    const ty = this.player.y + Math.sin(ang) * 95;
+    const chest = this._spawnSupplyChest(tx, ty, Boolean(isJackpot));
+    this._emitRadarUpdate();
+    return chest;
+  }
+
+  debugTriggerTimeDistortion() {
+    this.unlockAudio();
+    this.timeLoopCount += 1;
+    this.combatTimeElapsed = Math.max(
+      this.combatTimeElapsed,
+      this.timeLoopCount * SHIFT_CYCLE_SEC + 0.1
+    );
+    this._sixAmWarnedCycle = this.timeLoopCount - 1;
+    this._syncEerieLevel(false);
+    this.sfx.playTimeDistortion();
+    this.cameras?.main?.shake?.(440, 0.0088);
+    this.cameras?.main?.flash?.(280, 155, 28, 72, false);
+    this._flashlightFlickerMs = 680;
+    const loopNum = this.timeLoopCount + 1;
+    this.bus?.emit(EVENTS.TIME_DISTORTION, {
+      loopNumber: loopNum,
+      eerieLevel: this.eerieLevel,
+    });
+    this.bus?.emit(EVENTS.ALERT_TOAST, {
+      title: 'TIME ANOMALY',
+      message: `06:00 AM REJECTED // LOOP #${loopNum} — CLOCK RESET TO 12:00 AM`,
+      tone: 'danger',
+      silent: true,
+    });
+    this._emitWaveTick();
+    return loopNum;
+  }
+
+  debugTriggerBallastSurge() {
+    this.unlockAudio();
+    this._spawnIntroElectricalSpark(-90, -55);
+    this._spawnIntroElectricalSpark(95, 45);
+    this.cameras?.main?.shake?.(260, 0.006);
+    this._flashlightFlickerMs = 520;
+  }
+
+  debugTriggerFlashlightFlicker() {
+    this.unlockAudio();
+    this._flashlightFlickerMs = 760;
+    this.sfx.playFluorescentPop(this.player?.x ?? SPAWN_PLAZA_CENTER.x, this.player?.x ?? SPAWN_PLAZA_CENTER.x);
+  }
+
+  debugSetEerieLevel(level = 0) {
+    this.unlockAudio();
+    const clamped = Math.max(0, Math.min(4, Number(level) || 0));
+    this._debugEerieOverride = clamped;
+    this.eerieLevel = clamped;
+    this.bgm.setEerieLevel(clamped);
+    this.sfx.setEerieLevel(clamped);
+    this.bus?.emit(EVENTS.EERIE_UPDATED, {
+      eerieLevel: clamped,
+      floorNumber: this.floorNumber,
+      loopCount: this.timeLoopCount,
+    });
+    this._renderDarknessOverlay();
+    return clamped;
+  }
+
+  debugPlayEerieAmbience() {
+    this.unlockAudio();
+    const panOffset = (Math.random() < 0.5 ? -1 : 1) * 240;
+    this.sfx.playEerieAmbience(
+      Math.max(1, this.eerieLevel),
+      (this.player?.x ?? SPAWN_PLAZA_CENTER.x) + panOffset,
+      this.player?.x ?? SPAWN_PLAZA_CENTER.x
+    );
+  }
+
+  debugSpawnBehindPlayer(type = 'expired_can') {
+    if (!this.combatActive || !this.player) return null;
+    const backAngle = this.aimAngle + Math.PI + (Math.random() - 0.5) * 0.7;
+    const dist = 190 + Math.random() * 60;
+    const openPt = findNearestOpenPoint(
+      this.loadedChunks,
+      this.player.x + Math.cos(backAngle) * dist,
+      this.player.y + Math.sin(backAngle) * dist,
+      20
+    );
+    return this.debugSpawnEnemy(type, openPt.x, openPt.y);
   }
 }
 
