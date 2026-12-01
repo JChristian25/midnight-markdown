@@ -11,6 +11,21 @@ import {
 } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
 
+const SHIFT_CYCLE_SEC = 108;
+
+/**
+ * Converts combat seconds within the current 6-hour shift cycle into a 12:00 AM -> 05:59 AM display string.
+ */
+function formatShiftClock(combatTimeSec, loopCount = 0) {
+  const cycleSec = Math.max(0, Number(combatTimeSec || 0) - loopCount * SHIFT_CYCLE_SEC);
+  const progress = Math.max(0, Math.min(0.998, cycleSec / SHIFT_CYCLE_SEC));
+  const totalMins = Math.min(359, Math.floor(progress * 360));
+  const rawHour = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  const displayHour = rawHour === 0 ? 12 : rawHour;
+  return `${String(displayHour).padStart(2, '0')}:${String(mins).padStart(2, '0')} AM`;
+}
+
 const SKILL_SHORT_CODES = {
   express_lane: 'SPD',
   thick_apron: 'APR',
@@ -44,7 +59,12 @@ export class HudOverlay {
     this._lastBuffsKey = '';
     this._lastSfxMuted = null;
     this._lastBgmMuted = null;
+    this._radarCollapsed = false;
+    this._lastRadarData = null;
     this._toastTimers = new Set();
+    this._timeLoopCount = 0;
+    this._eerieLevel = 0;
+    this._anomalyTimerIds = new Set();
 
     this._onSfxClick = () => {
       this.runState.toggleSfx();
@@ -63,12 +83,37 @@ export class HudOverlay {
     this._onPauseClick = () => {
       this.runState.togglePause();
     };
+    this._onRadarToggleClick = () => {
+      this._toggleRadar();
+    };
+    this._onMapKeyDown = (event) => {
+      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      const tag = event.target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        event.target?.isContentEditable
+      ) {
+        return;
+      }
+      if (event.key === 'm' || event.key === 'M') {
+        const phase = this.runState.getSnapshot().phase;
+        if (phase === 'combat' || phase === 'paused') {
+          this._toggleRadar();
+        }
+      }
+    };
 
     this._sfxBtn.addEventListener('click', this._onSfxClick);
     this._bgmBtn.addEventListener('click', this._onBgmClick);
     this._spinBtn.addEventListener('click', this._onSpinClick);
     this._skipIntroBtn.addEventListener('click', this._onSkipIntroClick);
     this._pauseBtn.addEventListener('click', this._onPauseClick);
+    this._radarToggleBtn?.addEventListener('click', this._onRadarToggleClick);
+    window.addEventListener('keydown', this._onMapKeyDown);
 
     this._unsubs = [
       this.bus.on(EVENTS.STATE_CHANGED, (state) => {
@@ -80,6 +125,50 @@ export class HudOverlay {
       this.bus.on(EVENTS.ALERT_TOAST, (payload) => {
         this.showToast(payload);
       }),
+      this.bus.on(EVENTS.RADAR_UPDATE, (payload) => {
+        this._lastRadarData = payload;
+        this._drawMinimap(payload);
+      }),
+      this.bus.on(EVENTS.INTRO_STARTED, () => {
+        this._updateIntroCinema({
+          phase: 'closing',
+          clockText: '11:59:56 PM',
+          speaker: 'CLERK',
+          line: 'Almost clock-out time... let me grab those half-off noodles first.',
+          alert: false,
+        });
+      }),
+      this.bus.on(EVENTS.INTRO_BEAT, (payload) => {
+        this._updateIntroCinema(payload);
+      }),
+      this.bus.on(EVENTS.WAVE_TICK, (payload) => {
+        if (typeof payload?.timeLoopCount === 'number') {
+          this._timeLoopCount = payload.timeLoopCount;
+        }
+        if (typeof payload?.eerieLevel === 'number') {
+          this._setEerieLevel(payload.eerieLevel);
+        }
+      }),
+      this.bus.on(EVENTS.EERIE_UPDATED, (payload) => {
+        if (typeof payload?.loopCount === 'number') {
+          this._timeLoopCount = payload.loopCount;
+        }
+        this._setEerieLevel(payload?.eerieLevel ?? 0);
+      }),
+      this.bus.on(EVENTS.TIME_DISTORTION, (payload) => {
+        this._timeLoopCount = Math.max(1, (payload?.loopNumber || 2) - 1);
+        this._triggerTimeDistortionOverlay(payload?.loopNumber || 2);
+      }),
+      this.bus.on(EVENTS.START_NEW_RUN, () => {
+        this._timeLoopCount = 0;
+        this._setEerieLevel(0);
+        this._clearTimeAnomaly();
+      }),
+      this.bus.on(EVENTS.RESET_TO_TITLE, () => {
+        this._timeLoopCount = 0;
+        this._setEerieLevel(0);
+        this._clearTimeAnomaly();
+      }),
     ];
 
     this.render(this.runState.getSnapshot());
@@ -90,13 +179,29 @@ export class HudOverlay {
    */
   _buildShell() {
     this.el.innerHTML = `
+      <div class="hud-eerie-veil" data-hud-eerie-veil aria-hidden="true"></div>
+      <div class="hud-low-hp-vignette" data-testid="low-hp-vignette" aria-hidden="true"></div>
+
+      <div class="hud-time-anomaly" data-hud-time-anomaly hidden aria-live="assertive">
+        <div class="hud-anomaly-scan" aria-hidden="true"></div>
+        <div class="hud-anomaly-card">
+          <span class="hud-anomaly-kicker" data-hud-anomaly-kicker>OPENING BELL REACHED</span>
+          <div class="hud-anomaly-clock" data-hud-anomaly-clock>06:00 AM</div>
+          <span class="hud-anomaly-sub" data-hud-anomaly-sub>SHIFT COMPLETE...</span>
+        </div>
+      </div>
+
       <div class="hud-topbar" data-hud-topbar>
         <div class="hud-group hud-group--left">
           <div class="hud-namebadge" data-hud-badge>
             <div class="hud-namebadge-top" data-hud-floor-header>
               <span class="hud-floor-badge" data-testid="hud-floor-badge">1F • MAIN MARKET</span>
               <span class="hud-threat-badge" data-testid="hud-threat" title="Adaptive Difficulty Multiplier (Time + In-Run Build + Permanent Perks)">THREAT 1.00×</span>
-              <span class="hud-shift-clock" data-testid="hud-combat-time">00:00</span>
+              <span class="hud-shift-clock" data-testid="hud-combat-time" title="Survive until 06:00 AM">12:00 AM</span>
+            </div>
+            <div class="hud-shift-goal-row" data-hud-goal-row>
+              <span class="hud-shift-goal-label" data-hud-goal-label>SHIFT GOAL: 06:00 AM</span>
+              <span class="hud-shift-elapsed" data-hud-elapsed>00:00</span>
             </div>
 
             <div class="hud-hp-body">
@@ -210,6 +315,59 @@ export class HudOverlay {
 
       <div class="hud-toast-stack" data-hud-toasts aria-live="polite"></div>
 
+      <section class="hud-radar-box" data-testid="hud-minimap" aria-label="Store Radar Map">
+        <header class="hud-radar-head">
+          <span class="hud-radar-title">
+            <span class="hud-radar-dot" aria-hidden="true"></span>
+            AISLE MAP
+          </span>
+          <div class="hud-radar-controls">
+            <span class="hud-radar-floor" data-hud-radar-floor>F1</span>
+            <button
+              type="button"
+              class="hud-radar-toggle"
+              data-action="toggle-map"
+              data-testid="hud-map-toggle"
+              title="Toggle Store Radar Map [M]"
+            >
+              [M]
+            </button>
+          </div>
+        </header>
+        <div class="hud-radar-screen">
+          <canvas
+            class="hud-radar-canvas"
+            width="184"
+            height="132"
+            data-hud-radar-canvas
+          ></canvas>
+          <div class="hud-radar-legend" aria-hidden="true">
+            <span class="hud-radar-key"><i style="--k:#fef08a"></i>You</span>
+            <span class="hud-radar-key"><i style="--k:#a3e635"></i>Mob</span>
+            <span class="hud-radar-key"><i style="--k:#facc15"></i>Chest</span>
+            <span class="hud-radar-key"><i style="--k:#38bdf8"></i>Exit</span>
+            <span class="hud-radar-key"><i style="--k:#f59e0b"></i>Boss</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="hud-cinema" data-hud-cinema hidden aria-live="polite">
+        <div class="hud-cinema-scan" aria-hidden="true"></div>
+        <div class="hud-cinema-bar hud-cinema-bar--top">
+          <div class="hud-cinema-cctv">
+            <span class="hud-cinema-rec"><i aria-hidden="true"></i>REC</span>
+            <span class="hud-cinema-cam">CAM-04 // AISLE 13</span>
+          </div>
+          <span class="hud-cinema-clock" data-hud-cinema-clock>11:59:56 PM</span>
+        </div>
+        <div class="hud-cinema-bar hud-cinema-bar--bottom">
+          <div class="hud-cinema-dialogue" data-hud-cinema-dialogue>
+            <span class="hud-cinema-speaker" data-hud-cinema-speaker>CLERK</span>
+            <p class="hud-cinema-line" data-hud-cinema-line></p>
+          </div>
+        </div>
+      </div>
+
       <button
         type="button"
         class="tk-btn tk-btn--paper hud-intro-skip"
@@ -217,15 +375,23 @@ export class HudOverlay {
         data-testid="skip-intro-btn"
         hidden
       >
-        Skip Intro [SPACE]
+        Skip Cutscene [SPACE]
       </button>
     `;
 
+    this._eerieVeil = this.el.querySelector('[data-hud-eerie-veil]');
+    this._lowHpVignette = this.el.querySelector('[data-testid="low-hp-vignette"]');
+    this._anomalyEl = this.el.querySelector('[data-hud-time-anomaly]');
+    this._anomalyKickerEl = this.el.querySelector('[data-hud-anomaly-kicker]');
+    this._anomalyClockEl = this.el.querySelector('[data-hud-anomaly-clock]');
+    this._anomalySubEl = this.el.querySelector('[data-hud-anomaly-sub]');
     this._topbarEl = this.el.querySelector('[data-hud-topbar]');
     this._badgeEl = this.el.querySelector('[data-hud-badge]');
     this._floorBadgeEl = this.el.querySelector('[data-testid="hud-floor-badge"]');
     this._threatBadgeEl = this.el.querySelector('[data-testid="hud-threat"]');
     this._combatTimeEl = this.el.querySelector('[data-testid="hud-combat-time"]');
+    this._goalLabelEl = this.el.querySelector('[data-hud-goal-label]');
+    this._elapsedEl = this.el.querySelector('[data-hud-elapsed]');
     this._hpText = this.el.querySelector('[data-testid="hud-hp"]');
     this._hpFill = this.el.querySelector('[data-hud-hp-fill]');
     this._lvlEl = this.el.querySelector('[data-testid="hud-level"]');
@@ -252,7 +418,42 @@ export class HudOverlay {
     this._sfxLabel = this.el.querySelector('[data-hud-sfx-label]');
     this._pauseBtn = this.el.querySelector('[data-testid="hud-pause-btn"]');
     this._toastStack = this.el.querySelector('[data-hud-toasts]');
+    this._radarBox = this.el.querySelector('[data-testid="hud-minimap"]');
+    this._radarFloorEl = this.el.querySelector('[data-hud-radar-floor]');
+    this._radarToggleBtn = this.el.querySelector('[data-testid="hud-map-toggle"]');
+    this._radarCanvas = this.el.querySelector('[data-hud-radar-canvas]');
+    this._radarCtx = this._radarCanvas ? this._radarCanvas.getContext('2d') : null;
+    this._cinemaEl = this.el.querySelector('[data-hud-cinema]');
+    this._cinemaClockEl = this.el.querySelector('[data-hud-cinema-clock]');
+    this._cinemaDialogueEl = this.el.querySelector('[data-hud-cinema-dialogue]');
+    this._cinemaSpeakerEl = this.el.querySelector('[data-hud-cinema-speaker]');
+    this._cinemaLineEl = this.el.querySelector('[data-hud-cinema-line]');
     this._skipIntroBtn = this.el.querySelector('[data-testid="skip-intro-btn"]');
+  }
+
+  /**
+   * Updates the cinematic letterbox CCTV timestamp & dialogue subtitle strip during the opening cutscene.
+   */
+  _updateIntroCinema(payload = {}) {
+    if (!this._cinemaEl) return;
+    if (payload.clockText && this._cinemaClockEl) {
+      this._cinemaClockEl.textContent = payload.clockText;
+    }
+    if (payload.speaker && this._cinemaSpeakerEl) {
+      this._cinemaSpeakerEl.textContent = payload.speaker;
+    }
+    if (typeof payload.line === 'string' && this._cinemaLineEl) {
+      if (this._cinemaLineEl.textContent !== payload.line) {
+        this._cinemaLineEl.textContent = payload.line;
+        this._cinemaDialogueEl?.classList.remove('is-pop');
+        // Reflow to replay subtle line entrance animation
+        void this._cinemaDialogueEl?.offsetWidth;
+        this._cinemaDialogueEl?.classList.add('is-pop');
+      }
+    }
+    const isAlert = Boolean(payload.alert);
+    this._cinemaEl.classList.toggle('is-alert', isAlert);
+    this._cinemaEl.dataset.beatPhase = payload.phase || 'closing';
   }
 
   /**
@@ -427,6 +628,13 @@ export class HudOverlay {
       state.phase === 'draft' ||
       state.phase === 'paused';
     if (!isIntro && !isActiveOverlay) {
+      this._resetVignette();
+      if (this._radarBox) {
+        this._radarBox.hidden = true;
+      }
+      if (this._cinemaEl) {
+        this._cinemaEl.hidden = true;
+      }
       if (this.el.parentNode) {
         this._clearToasts();
         this.el.remove();
@@ -440,16 +648,37 @@ export class HudOverlay {
 
     this.el.classList.toggle('is-intro', isIntro);
     this._topbarEl.hidden = isIntro;
+    if (this._cinemaEl) {
+      this._cinemaEl.hidden = !isIntro;
+    }
     this._skipIntroBtn.hidden = !isIntro;
+    if (this._radarBox) {
+      this._radarBox.hidden = isIntro || state.phase === 'draft';
+    }
 
     if (isIntro) {
+      this._resetVignette();
       return;
     }
 
     const floorDef = STORE_FLOORS[state.floorId] || STORE_FLOORS.main_market;
     this._badgeEl.style.setProperty('--floor-accent', floorDef.accent);
     this._floorBadgeEl.textContent = state.floorBadge || floorDef.badgeLabel;
-    this._combatTimeEl.textContent = formatTime(state.combatTimeElapsed);
+    this._combatTimeEl.textContent = formatShiftClock(
+      state.combatTimeElapsed,
+      this._timeLoopCount
+    );
+    this._combatTimeEl.classList.toggle('is-looped', this._timeLoopCount > 0);
+    if (this._goalLabelEl) {
+      this._goalLabelEl.textContent =
+        this._timeLoopCount > 0
+          ? `TIME LOOP #${this._timeLoopCount + 1} // NO EXIT`
+          : 'SHIFT GOAL: 06:00 AM';
+      this._goalLabelEl.classList.toggle('is-looped', this._timeLoopCount > 0);
+    }
+    if (this._elapsedEl) {
+      this._elapsedEl.textContent = formatTime(state.combatTimeElapsed);
+    }
 
     const threatVal = Number(state.threatRating || 1);
     if (this._threatBadgeEl) {
@@ -460,11 +689,23 @@ export class HudOverlay {
 
     const hpDisplay = Math.max(0, Math.ceil(state.hp));
     const maxHp = Math.max(1, state.maxHp);
-    const hpPct = Math.max(0, Math.min(100, (state.hp / maxHp) * 100));
+    const hpRatio = state.hp / maxHp;
+    const hpPct = Math.max(0, Math.min(100, hpRatio * 100));
 
     this._hpText.textContent = `${hpDisplay} / ${state.maxHp}`;
     this._hpFill.style.width = `${hpPct}%`;
     this._hpFill.classList.toggle('is-low', hpPct <= 30);
+
+    if (this._lowHpVignette) {
+      if (state.phase === 'combat' && state.hp > 0 && hpRatio <= 0.4) {
+        const severity = Math.max(0.25, Math.min(1, (0.4 - hpRatio) / 0.3));
+        this._lowHpVignette.classList.add('is-active');
+        this._lowHpVignette.classList.toggle('is-critical', hpRatio <= 0.22);
+        this._lowHpVignette.style.setProperty('--low-hp-strength', severity.toFixed(3));
+      } else {
+        this._resetVignette();
+      }
+    }
 
     const xpToNext = Math.max(1, state.xpToNext || DRAFT_CONFIG.baseXpToLevel);
     const xpVal = Math.max(0, Math.floor(state.xp || 0));
@@ -511,10 +752,297 @@ export class HudOverlay {
   }
 
   /**
+   * Resets low-HP screen vignette state cleanly.
+   */
+  _resetVignette() {
+    if (!this._lowHpVignette) return;
+    this._lowHpVignette.classList.remove('is-active', 'is-critical');
+    this._lowHpVignette.style.removeProperty('--low-hp-strength');
+  }
+
+  _setEerieLevel(level = 0) {
+    const clamped = Math.max(0, Math.min(4, Number(level) || 0));
+    this._eerieLevel = clamped;
+    this.el.dataset.eerieLevel = String(clamped);
+  }
+
+  _clearTimeAnomaly() {
+    for (const id of this._anomalyTimerIds) {
+      clearTimeout(id);
+    }
+    this._anomalyTimerIds.clear();
+    if (this._anomalyEl) {
+      this._anomalyEl.hidden = true;
+      this._anomalyEl.classList.remove('is-glitch', 'is-rewind', 'is-reset');
+    }
+  }
+
+  /**
+   * Plays the dramatic 06:00 AM -> corrupted digits -> rewind back to 12:00 AM VHS glitch overlay.
+   */
+  _triggerTimeDistortionOverlay(loopNumber = 2) {
+    if (!this._anomalyEl) return;
+    this._clearTimeAnomaly();
+
+    const schedule = (ms, fn) => {
+      const id = setTimeout(() => {
+        this._anomalyTimerIds.delete(id);
+        fn();
+      }, ms);
+      this._anomalyTimerIds.add(id);
+    };
+
+    this._anomalyEl.hidden = false;
+    this._anomalyKickerEl.textContent = '06:00 AM REACHED';
+    this._anomalyClockEl.textContent = '06:00 AM';
+    this._anomalySubEl.textContent = 'OPENING BELL RINGING...';
+
+    schedule(360, () => {
+      this._anomalyEl.classList.add('is-glitch');
+      this._anomalyKickerEl.textContent = 'ERR // CLOCK DESYNC';
+      this._anomalyClockEl.textContent = '06:89 AM';
+      this._anomalySubEl.textContent = 'OPENING BELL SIGNAL CORRUPTED';
+    });
+    schedule(560, () => {
+      this._anomalyClockEl.textContent = '99:?? PM';
+    });
+    schedule(740, () => {
+      this._anomalyClockEl.textContent = 'ER:0R AM';
+    });
+    schedule(920, () => {
+      this._anomalyEl.classList.add('is-rewind');
+      this._anomalyKickerEl.textContent = '◀◀ REWINDING SHIFT';
+      this._anomalyClockEl.textContent = '05:14 AM';
+      this._anomalySubEl.textContent = 'EXIT SHUTTERS LOCKED';
+    });
+    schedule(1140, () => {
+      this._anomalyClockEl.textContent = '03:41 AM';
+    });
+    schedule(1340, () => {
+      this._anomalyClockEl.textContent = '01:58 AM';
+    });
+    schedule(1540, () => {
+      this._anomalyClockEl.textContent = '00:19 AM';
+    });
+    schedule(1740, () => {
+      this._anomalyEl.classList.remove('is-rewind');
+      this._anomalyEl.classList.add('is-reset');
+      this._anomalyKickerEl.textContent = `TIME LOOP #${loopNumber} // STORE #13`;
+      this._anomalyClockEl.textContent = '12:00 AM';
+      this._anomalySubEl.textContent = 'YOU NEVER LEFT THE AISLES.';
+    });
+    schedule(2950, () => {
+      this._clearTimeAnomaly();
+    });
+  }
+
+  /**
+   * Toggles compact/expanded state of the bottom-right store radar map.
+   */
+  _toggleRadar() {
+    this._radarCollapsed = !this._radarCollapsed;
+    this._radarBox?.classList.toggle('is-collapsed', this._radarCollapsed);
+    if (!this._radarCollapsed && this._lastRadarData) {
+      this._drawMinimap(this._lastRadarData);
+    }
+  }
+
+  /**
+   * Draws a compact tactical store radar centered on the employee's flashlight view.
+   */
+  _drawMinimap(data) {
+    if (!data || this._radarCollapsed || !this._radarCanvas || !this._radarCtx) {
+      return;
+    }
+    if (this._radarFloorEl && data.floorCode) {
+      this._radarFloorEl.textContent = data.floorCode;
+    }
+
+    const ctx = this._radarCtx;
+    const w = this._radarCanvas.width;
+    const h = this._radarCanvas.height;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const scale = Math.min(w / 1120, h / 800);
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#070b12';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle aisle coordinate grid locked to world space so movement feels grounded
+    const gridWorld = 160;
+    const offsetX = ((-data.playerX % gridWorld) + gridWorld) % gridWorld;
+    const offsetY = ((-data.playerY % gridWorld) + gridWorld) % gridWorld;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.11)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let gx = -560 + offsetX; gx <= 560; gx += gridWorld) {
+      const mx = cx + gx * scale;
+      ctx.moveTo(mx, 0);
+      ctx.lineTo(mx, h);
+    }
+    for (let gy = -400 + offsetY; gy <= 400; gy += gridWorld) {
+      const my = cy + gy * scale;
+      ctx.moveTo(0, my);
+      ctx.lineTo(w, my);
+    }
+    ctx.stroke();
+
+    // Subtle flashlight FOV sector
+    if (data.flashlightOn) {
+      const aim = Number(data.aimAngle || 0);
+      const coneR = 375 * scale;
+      const halfCone = 0.49;
+      const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, coneR);
+      grad.addColorStop(0, 'rgba(254, 240, 138, 0.24)');
+      grad.addColorStop(1, 'rgba(254, 240, 138, 0.02)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, coneR, aim - halfCone, aim + halfCone);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Store shelves / display obstacles
+    if (Array.isArray(data.obstacles)) {
+      ctx.fillStyle = 'rgba(71, 85, 105, 0.85)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < data.obstacles.length; i++) {
+        const ob = data.obstacles[i];
+        const rx = cx + (ob.x - ob.w * 0.5 - data.playerX) * scale;
+        const ry = cy + (ob.y - ob.h * 0.5 - data.playerY) * scale;
+        const rw = Math.max(2, ob.w * scale);
+        const rh = Math.max(2, ob.h * scale);
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeRect(rx, ry, rw, rh);
+      }
+    }
+
+    // Emergency beacons
+    if (Array.isArray(data.beacons)) {
+      for (let i = 0; i < data.beacons.length; i++) {
+        const b = data.beacons[i];
+        const bx = cx + (b.x - data.playerX) * scale;
+        const by = cy + (b.y - data.playerY) * scale;
+        ctx.fillStyle = `rgba(${b.rgb || '250, 204, 21'}, 0.34)`;
+        ctx.beginPath();
+        ctx.arc(bx, by, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = `rgb(${b.rgb || '250, 204, 21'})`;
+        ctx.beginPath();
+        ctx.arc(bx, by, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Supply Chests (glowing golden diamonds)
+    if (Array.isArray(data.chests)) {
+      for (let i = 0; i < data.chests.length; i++) {
+        const ch = data.chests[i];
+        const chx = cx + (ch.x - data.playerX) * scale;
+        const chy = cy + (ch.y - data.playerY) * scale;
+        ctx.save();
+        ctx.translate(chx, chy);
+        ctx.fillStyle = ch.isJackpot
+          ? 'rgba(250, 204, 21, 0.42)'
+          : 'rgba(245, 158, 11, 0.3)';
+        ctx.beginPath();
+        ctx.arc(0, 0, ch.isJackpot ? 6.5 : 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.rotate(Math.PI * 0.25);
+        ctx.fillStyle = '#facc15';
+        ctx.strokeStyle = '#713f12';
+        ctx.lineWidth = 1;
+        const sz = ch.isJackpot ? 3.5 : 2.8;
+        ctx.fillRect(-sz, -sz, sz * 2, sz * 2);
+        ctx.strokeRect(-sz, -sz, sz * 2, sz * 2);
+        ctx.restore();
+      }
+    }
+
+    // Enemies
+    if (Array.isArray(data.enemies)) {
+      for (let i = 0; i < data.enemies.length; i++) {
+        const en = data.enemies[i];
+        const ex = cx + (en.x - data.playerX) * scale;
+        const ey = cy + (en.y - data.playerY) * scale;
+        ctx.fillStyle =
+          en.t === 's' ? '#f87171' : en.t === 'f' ? '#67e8f9' : '#a3e635';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Escalator exit portal (edge-clamped if off-radar so player can navigate toward it)
+    if (data.portal) {
+      const px = cx + (data.portal.x - data.playerX) * scale;
+      const py = cy + (data.portal.y - data.playerY) * scale;
+      const clampedX = Math.max(8, Math.min(w - 8, px));
+      const clampedY = Math.max(8, Math.min(h - 8, py));
+      ctx.save();
+      ctx.translate(clampedX, clampedY);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.rotate(Math.PI * 0.25);
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(-3.5, -3.5, 7, 7);
+      ctx.strokeRect(-3.5, -3.5, 7, 7);
+      ctx.restore();
+    }
+
+    // Mini-boss marker (edge-clamped if off-radar)
+    if (data.boss) {
+      const bx = cx + (data.boss.x - data.playerX) * scale;
+      const by = cy + (data.boss.y - data.playerY) * scale;
+      const clampedX = Math.max(9, Math.min(w - 9, bx));
+      const clampedY = Math.max(9, Math.min(h - 9, by));
+      ctx.save();
+      ctx.translate(clampedX, clampedY);
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.34)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.rotate(Math.PI * 0.25);
+      ctx.fillStyle = '#f59e0b';
+      ctx.strokeStyle = '#7f1d1d';
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(-4, -4, 8, 8);
+      ctx.strokeRect(-4, -4, 8, 8);
+      ctx.restore();
+    }
+
+    // Player directional chevron at center
+    const aim = Number(data.aimAngle || 0);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(aim);
+    ctx.fillStyle = '#fef08a';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(6, 0);
+    ctx.lineTo(-4.5, -4);
+    ctx.lineTo(-2.2, 0);
+    ctx.lineTo(-4.5, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /**
    * Unbinds listeners, clears toast timeouts, and removes HUD DOM.
    */
   destroy() {
     this._clearToasts();
+    this._clearTimeAnomaly();
     for (const unsub of this._unsubs) {
       unsub();
     }
@@ -524,6 +1052,8 @@ export class HudOverlay {
     this._spinBtn.removeEventListener('click', this._onSpinClick);
     this._skipIntroBtn.removeEventListener('click', this._onSkipIntroClick);
     this._pauseBtn.removeEventListener('click', this._onPauseClick);
+    this._radarToggleBtn?.removeEventListener('click', this._onRadarToggleClick);
+    window.removeEventListener('keydown', this._onMapKeyDown);
     this.el.remove();
   }
 }
