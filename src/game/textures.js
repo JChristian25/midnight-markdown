@@ -261,6 +261,102 @@ function drawWarehousePalletTexture(g) {
   g.strokeRect(1, 1, 38, 38);
 }
 
+function drawEndcapDisplayTexture(g) {
+  // Emerald & gold Puregold-style promo endcap rack
+  g.fillStyle(0x14532d, 1);
+  g.fillRect(0, 0, 40, 40);
+  g.fillStyle(0x15803d, 1);
+  g.fillRect(2, 2, 36, 36);
+  g.fillStyle(0xfacc15, 1);
+  g.fillRect(3, 3, 34, 5);
+  g.fillRect(3, 32, 34, 5);
+  g.fillStyle(0xfef08a, 1);
+  g.fillRoundedRect(5, 11, 13, 18, 2);
+  g.fillStyle(0xdc2626, 1);
+  g.fillRoundedRect(21, 11, 14, 18, 2);
+  g.fillStyle(0xffffff, 0.75);
+  g.fillRect(7, 13, 9, 3);
+  g.fillRect(23, 13, 10, 3);
+  g.lineStyle(2, 0x0f172a, 0.95);
+  g.strokeRect(1, 1, 38, 38);
+}
+
+function drawDeliCounterTexture(g) {
+  // Stainless steel hot-food deli counter with warming trays
+  g.fillStyle(0x475569, 1);
+  g.fillRect(0, 0, 40, 40);
+  g.fillStyle(0xe2e8f0, 1);
+  g.fillRect(2, 2, 36, 36);
+  g.fillStyle(0x78350f, 1);
+  g.fillRect(4, 4, 32, 8);
+  // Warm glowing glass food trays
+  g.fillStyle(0xf97316, 0.95);
+  g.fillRoundedRect(5, 15, 13, 19, 2);
+  g.fillStyle(0xfbbf24, 0.95);
+  g.fillRoundedRect(22, 15, 13, 19, 2);
+  g.fillStyle(0xfef08a, 0.85);
+  g.fillRect(7, 17, 9, 3);
+  g.fillRect(24, 17, 9, 3);
+  g.lineStyle(2, 0x1e293b, 0.95);
+  g.strokeRect(1, 1, 38, 38);
+}
+
+function drawSeafoodIceBedTexture(g) {
+  // Wet-market tiled ice bed display with chilled blue crushed ice
+  g.fillStyle(0x0f766e, 1);
+  g.fillRect(0, 0, 40, 40);
+  g.fillStyle(0xe0f2fe, 1);
+  g.fillRect(3, 3, 34, 34);
+  g.fillStyle(0x7dd3fc, 0.85);
+  g.fillRoundedRect(5, 6, 30, 28, 3);
+  g.fillStyle(0xffffff, 0.9);
+  g.fillCircle(12, 14, 3);
+  g.fillCircle(24, 13, 2.5);
+  g.fillCircle(16, 26, 2.8);
+  g.fillCircle(28, 25, 3);
+  g.fillStyle(0x94a3b8, 1);
+  g.fillEllipse(19, 20, 11, 5);
+  g.lineStyle(2, 0x0f172a, 0.95);
+  g.strokeRect(1, 1, 38, 38);
+}
+
+function drawPromoBinTexture(g) {
+  // Bright yellow/green Suki bargain dump bin
+  g.fillStyle(0xfacc15, 1);
+  g.fillRect(0, 0, 40, 40);
+  g.fillStyle(0x16a34a, 1);
+  g.fillRect(3, 3, 34, 34);
+  g.fillStyle(0xfef08a, 1);
+  g.fillRoundedRect(6, 6, 28, 28, 3);
+  g.fillStyle(0xdc2626, 1);
+  g.fillCircle(14, 15, 5);
+  g.fillStyle(0x0284c7, 1);
+  g.fillCircle(25, 16, 4.5);
+  g.fillStyle(0xf97316, 1);
+  g.fillRoundedRect(10, 23, 20, 8, 2);
+  g.lineStyle(2, 0x1e293b, 0.95);
+  g.strokeRect(1, 1, 38, 38);
+}
+
+function drawRegisterBoothTexture(g) {
+  // Green-and-gold Puregold Suki express register counter
+  g.fillStyle(0x14532d, 1);
+  g.fillRect(0, 0, 40, 40);
+  g.fillStyle(0xfef3c7, 1);
+  g.fillRect(2, 2, 36, 36);
+  g.fillStyle(0x18181b, 1);
+  g.fillRect(6, 4, 28, 22);
+  g.fillStyle(0x16a34a, 1);
+  g.fillRect(2, 4, 3, 32);
+  g.fillRect(35, 4, 3, 32);
+  g.fillStyle(0xfacc15, 1);
+  g.fillRoundedRect(7, 28, 26, 9, 2);
+  g.fillStyle(0xef4444, 0.9);
+  g.fillRect(10, 12, 8, 3);
+  g.lineStyle(2, 0x0f172a, 0.95);
+  g.strokeRect(1, 1, 38, 38);
+}
+
 function drawClerkFallback(g, _w, _h, hasGun, isRapid) {
   g.fillStyle(0x020617, 0.35);
   g.fillCircle(17, 22, 13);
@@ -360,6 +456,33 @@ export function ensureTextures(scene) {
     g.fillRect(16, 22, 8, 8);
   });
 
+  makeTexture(scene, 'accent_wet_tile', 40, 40, (g) => {
+    g.fillStyle(0x0ea5e9, 0.16);
+    g.fillRoundedRect(2, 2, 36, 36, 6);
+    g.fillStyle(0x2dd4bf, 0.28);
+    g.fillEllipse(20, 20, 28, 16);
+    g.fillStyle(0xffffff, 0.45);
+    g.fillCircle(14, 16, 2.5);
+    g.fillCircle(26, 23, 2);
+  });
+
+  makeTexture(scene, 'accent_promo_mat', 40, 40, (g) => {
+    g.fillStyle(0xfacc15, 0.52);
+    g.fillRoundedRect(2, 6, 36, 28, 3);
+    g.fillStyle(0x15803d, 0.72);
+    g.fillRect(4, 9, 32, 22);
+    g.fillStyle(0xfacc15, 0.92);
+    g.fillRect(7, 17, 26, 6);
+  });
+
+  makeTexture(scene, 'accent_queue_chevron', 40, 40, (g) => {
+    g.fillStyle(0x16a34a, 0.2);
+    g.fillRoundedRect(6, 4, 28, 32, 4);
+    g.fillStyle(0xfacc15, 0.75);
+    g.fillTriangle(20, 8, 30, 20, 10, 20);
+    g.fillTriangle(20, 20, 30, 32, 10, 32);
+  });
+
   // 3. Top-down crisp 40x40 supermarket furniture fixtures
   makeTexture(scene, 'shelf_dry', 40, 40, (g) => {
     drawBrightGondolaTexture(g, 0xd97706, 0xf59e0b, [0xfbbf24, 0xf97316, 0xef4444]);
@@ -384,6 +507,21 @@ export function ensureTextures(scene) {
   });
   makeTexture(scene, 'shelf_pallet', 40, 40, (g) => {
     drawWarehousePalletTexture(g);
+  });
+  makeTexture(scene, 'shelf_endcap', 40, 40, (g) => {
+    drawEndcapDisplayTexture(g);
+  });
+  makeTexture(scene, 'shelf_deli_counter', 40, 40, (g) => {
+    drawDeliCounterTexture(g);
+  });
+  makeTexture(scene, 'shelf_seafood_ice', 40, 40, (g) => {
+    drawSeafoodIceBedTexture(g);
+  });
+  makeTexture(scene, 'shelf_promo_bin', 40, 40, (g) => {
+    drawPromoBinTexture(g);
+  });
+  makeTexture(scene, 'shelf_register_booth', 40, 40, (g) => {
+    drawRegisterBoothTexture(g);
   });
 
   // 4. Projectiles & particle dot
@@ -650,6 +788,32 @@ export function ensureTextures(scene) {
     g.fillStyle(0xfef08a, 1);
     g.fillCircle(11, 15, 2.2);
     g.fillCircle(19, 15, 2.2);
+  });
+
+  makeTexture(scene, 'enemy_wet_slinker', 34, 34, (g) => {
+    g.fillStyle(0x0f766e, 1);
+    g.fillRoundedRect(5, 10, 24, 18, 8);
+    g.fillStyle(0x2dd4bf, 1);
+    g.fillTriangle(17, 4, 27, 17, 7, 17);
+    g.lineStyle(1.8, 0x0f172a, 0.95);
+    g.strokeRoundedRect(5, 10, 24, 18, 8);
+    g.fillStyle(0xccfbf1, 1);
+    g.fillCircle(13, 16, 2.3);
+    g.fillCircle(21, 16, 2.3);
+  });
+
+  makeTexture(scene, 'enemy_receipt_wraith', 36, 36, (g) => {
+    g.fillStyle(0xf5f5f4, 1);
+    g.fillRoundedRect(7, 4, 22, 27, 3);
+    g.fillStyle(0xd6d3d1, 1);
+    g.fillRect(10, 10, 16, 2);
+    g.fillRect(10, 15, 12, 2);
+    g.fillRect(10, 20, 16, 2);
+    g.lineStyle(2, 0x15803d, 0.95);
+    g.strokeRoundedRect(7, 4, 22, 27, 3);
+    g.fillStyle(0xdc2626, 1);
+    g.fillCircle(14, 12, 2.4);
+    g.fillCircle(22, 12, 2.4);
   });
 
   makeTexture(scene, 'acid_glob', 14, 14, (g) => {

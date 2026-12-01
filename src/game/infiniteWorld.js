@@ -11,6 +11,11 @@ export const OBSTACLE_FIXTURES = {
   shelf_produce: { id: 'shelf_produce', department: 'PRODUCE', color: '#16a34a' },
   shelf_checkout: { id: 'shelf_checkout', department: 'CHECKOUT', color: '#334155' },
   shelf_pallet: { id: 'shelf_pallet', department: 'BULK PALLET', color: '#b45309' },
+  shelf_endcap: { id: 'shelf_endcap', department: 'PROMO ENDCAP', color: '#15803d' },
+  shelf_deli_counter: { id: 'shelf_deli_counter', department: 'HOT DELI', color: '#ea580c' },
+  shelf_seafood_ice: { id: 'shelf_seafood_ice', department: 'WET ICE BED', color: '#0891b2' },
+  shelf_promo_bin: { id: 'shelf_promo_bin', department: 'SUKI PROMO BIN', color: '#eab308' },
+  shelf_register_booth: { id: 'shelf_register_booth', department: 'SUKI REGISTER', color: '#16a34a' },
 };
 
 export const FLOOR_DEPARTMENT_PROFILES = {
@@ -22,8 +27,19 @@ export const FLOOR_DEPARTMENT_PROFILES = {
       'shelf_clearance',
       'shelf_produce',
       'shelf_checkout',
+      'shelf_endcap',
+      'shelf_promo_bin',
+      'shelf_register_booth',
     ],
-    accentTypes: ['aisle_stripe', 'checkout_lane'],
+    zones: [
+      'grocery_aisles',
+      'grocery_aisles',
+      'checkout_bank',
+      'fresh_market_plaza',
+      'freezer_corridor',
+      'promo_atrium',
+    ],
+    accentTypes: ['aisle_stripe', 'checkout_lane', 'promo_mat', 'queue_chevron'],
   },
   cold_storage: {
     fixtures: [
@@ -32,8 +48,10 @@ export const FLOOR_DEPARTMENT_PROFILES = {
       'shelf_beverages',
       'shelf_clearance',
       'shelf_pallet',
+      'shelf_seafood_ice',
     ],
-    accentTypes: ['aisle_stripe', 'caution_mat'],
+    zones: ['freezer_corridor', 'freezer_corridor', 'wholesale_bay', 'fresh_market_plaza'],
+    accentTypes: ['aisle_stripe', 'caution_mat', 'wet_tile'],
   },
   stockroom: {
     fixtures: [
@@ -42,18 +60,46 @@ export const FLOOR_DEPARTMENT_PROFILES = {
       'shelf_dry',
       'shelf_clearance',
       'shelf_beverages',
+      'shelf_endcap',
     ],
-    accentTypes: ['caution_mat', 'aisle_stripe'],
+    zones: ['wholesale_bay', 'wholesale_bay', 'grocery_aisles', 'promo_atrium'],
+    accentTypes: ['caution_mat', 'aisle_stripe', 'promo_mat'],
   },
   deli_bakery: {
     fixtures: [
+      'shelf_deli_counter',
       'shelf_produce',
       'shelf_snacks',
       'shelf_checkout',
       'shelf_beverages',
       'shelf_dry',
+      'shelf_promo_bin',
     ],
-    accentTypes: ['checkout_lane', 'aisle_stripe'],
+    zones: ['deli_bakery_court', 'deli_bakery_court', 'fresh_market_plaza', 'checkout_bank'],
+    accentTypes: ['checkout_lane', 'aisle_stripe', 'promo_mat'],
+  },
+  wet_produce: {
+    fixtures: [
+      'shelf_seafood_ice',
+      'shelf_produce',
+      'shelf_deli_counter',
+      'shelf_promo_bin',
+      'shelf_frozen',
+    ],
+    zones: ['fresh_market_plaza', 'fresh_market_plaza', 'deli_bakery_court', 'promo_atrium'],
+    accentTypes: ['wet_tile', 'aisle_stripe', 'promo_mat'],
+  },
+  checkout_concourse: {
+    fixtures: [
+      'shelf_register_booth',
+      'shelf_checkout',
+      'shelf_promo_bin',
+      'shelf_endcap',
+      'shelf_pallet',
+      'shelf_clearance',
+    ],
+    zones: ['checkout_bank', 'checkout_bank', 'promo_atrium', 'wholesale_bay'],
+    accentTypes: ['checkout_lane', 'queue_chevron', 'promo_mat', 'caution_mat'],
   },
 };
 
@@ -64,38 +110,193 @@ const QUADRANT_ORIGINS = [
   { id: 'SE', ox: 9, oy: 9 },
 ];
 
-// Curated 5x5 quadrant block templates; every multi-block template guarantees >= 2 tiles separation.
-const QUADRANT_PATTERNS = [
-  // Twin vertical supermarket gondolas separated by a 2-tile (80px) aisle
-  [
-    { col: 0, row: 0, wCols: 1, hRows: 4 },
-    { col: 3, row: 0, wCols: 2, hRows: 4 },
-  ],
-  [
-    { col: 0, row: 1, wCols: 2, hRows: 4 },
-    { col: 4, row: 1, wCols: 1, hRows: 4 },
-  ],
-  [
-    { col: 0, row: 0, wCols: 1, hRows: 5 },
-    { col: 3, row: 1, wCols: 1, hRows: 3 },
-  ],
-  // Twin horizontal aisles separated by a 2-tile cross-lane
-  [
-    { col: 0, row: 0, wCols: 4, hRows: 1 },
-    { col: 0, row: 3, wCols: 4, hRows: 2 },
-  ],
-  [
-    { col: 1, row: 0, wCols: 4, hRows: 2 },
-    { col: 1, row: 4, wCols: 4, hRows: 1 },
-  ],
-  // Department islands (produce tables, freezer blocks, pallet stacks, checkout counters)
-  [{ col: 1, row: 1, wCols: 3, hRows: 2 }],
-  [{ col: 1, row: 1, wCols: 2, hRows: 3 }],
-  [{ col: 1, row: 1, wCols: 3, hRows: 3 }],
-  [{ col: 0, row: 1, wCols: 2, hRows: 3 }],
-  [{ col: 1, row: 2, wCols: 3, hRows: 2 }],
-  [{ col: 1, row: 0, wCols: 3, hRows: 2 }],
-];
+export const ZONE_BLUEPRINTS = {
+  grocery_aisles: {
+    label: 'GROCERY AISLE',
+    buildQuadrants(rng, profile) {
+      const vertical = rng() < 0.55;
+      const racks = profile.fixtures.filter((f) =>
+        ['shelf_dry', 'shelf_snacks', 'shelf_beverages', 'shelf_clearance'].includes(f)
+      );
+      const rackPool = racks.length > 0 ? racks : ['shelf_dry', 'shelf_snacks', 'shelf_beverages'];
+      const endcaps = ['shelf_endcap', 'shelf_promo_bin'];
+      const map = {};
+
+      for (const quad of QUADRANT_ORIGINS) {
+        const f1 = rackPool[Math.floor(rng() * rackPool.length)];
+        const f2 = rackPool[Math.floor(rng() * rackPool.length)];
+        const endcap = endcaps[Math.floor(rng() * endcaps.length)];
+        const useEndcap = rng() < 0.52;
+
+        if (vertical) {
+          if (useEndcap && (quad.id === 'NW' || quad.id === 'NE')) {
+            map[quad.id] = [
+              { col: 0, row: 0, wCols: 1, hRows: 2, fixture: f1 },
+              { col: 3, row: 0, wCols: 2, hRows: 2, fixture: f2 },
+              { col: 0, row: 4, wCols: 2, hRows: 1, fixture: endcap },
+              { col: 4, row: 4, wCols: 1, hRows: 1, fixture: 'shelf_promo_bin' },
+            ];
+          } else if (useEndcap && (quad.id === 'SW' || quad.id === 'SE')) {
+            map[quad.id] = [
+              { col: 0, row: 0, wCols: 2, hRows: 1, fixture: endcap },
+              { col: 4, row: 0, wCols: 1, hRows: 1, fixture: 'shelf_promo_bin' },
+              { col: 0, row: 3, wCols: 1, hRows: 2, fixture: f1 },
+              { col: 3, row: 3, wCols: 2, hRows: 2, fixture: f2 },
+            ];
+          } else {
+            map[quad.id] = [
+              { col: 0, row: 0, wCols: 1, hRows: 4, fixture: f1 },
+              { col: 3, row: 0, wCols: 2, hRows: 4, fixture: f2 },
+            ];
+          }
+        } else if (useEndcap && (quad.id === 'NW' || quad.id === 'SW')) {
+          map[quad.id] = [
+            { col: 0, row: 0, wCols: 2, hRows: 1, fixture: f1 },
+            { col: 0, row: 3, wCols: 2, hRows: 2, fixture: f2 },
+            { col: 4, row: 0, wCols: 1, hRows: 2, fixture: endcap },
+            { col: 4, row: 4, wCols: 1, hRows: 1, fixture: 'shelf_promo_bin' },
+          ];
+        } else if (useEndcap) {
+          map[quad.id] = [
+            { col: 0, row: 0, wCols: 1, hRows: 2, fixture: endcap },
+            { col: 0, row: 4, wCols: 1, hRows: 1, fixture: 'shelf_promo_bin' },
+            { col: 3, row: 0, wCols: 2, hRows: 1, fixture: f1 },
+            { col: 3, row: 3, wCols: 2, hRows: 2, fixture: f2 },
+          ];
+        } else {
+          map[quad.id] = [
+            { col: 0, row: 0, wCols: 4, hRows: 1, fixture: f1 },
+            { col: 0, row: 3, wCols: 4, hRows: 2, fixture: f2 },
+          ];
+        }
+      }
+      return map;
+    },
+  },
+  checkout_bank: {
+    label: 'CHECKOUT LANES',
+    buildQuadrants(rng) {
+      const vertical = rng() < 0.65;
+      const map = {};
+      for (const quad of QUADRANT_ORIGINS) {
+        if (vertical) {
+          map[quad.id] = [
+            { col: 0, row: 0, wCols: 1, hRows: 2, fixture: 'shelf_register_booth' },
+            { col: 3, row: 0, wCols: 1, hRows: 2, fixture: 'shelf_checkout' },
+            { col: 0, row: 4, wCols: 2, hRows: 1, fixture: 'shelf_promo_bin' },
+            { col: 4, row: 4, wCols: 1, hRows: 1, fixture: 'shelf_endcap' },
+          ];
+        } else {
+          map[quad.id] = [
+            { col: 0, row: 0, wCols: 4, hRows: 1, fixture: 'shelf_register_booth' },
+            { col: 0, row: 3, wCols: 4, hRows: 1, fixture: 'shelf_checkout' },
+          ];
+        }
+      }
+      return map;
+    },
+  },
+  fresh_market_plaza: {
+    label: 'FRESH PRODUCE & WET BAR',
+    buildQuadrants() {
+      return {
+        NW: [
+          { col: 0, row: 0, wCols: 4, hRows: 1, fixture: 'shelf_seafood_ice' },
+          { col: 1, row: 3, wCols: 3, hRows: 2, fixture: 'shelf_produce' },
+        ],
+        NE: [
+          { col: 1, row: 0, wCols: 4, hRows: 1, fixture: 'shelf_seafood_ice' },
+          { col: 1, row: 3, wCols: 3, hRows: 2, fixture: 'shelf_produce' },
+        ],
+        SW: [
+          { col: 1, row: 0, wCols: 3, hRows: 2, fixture: 'shelf_produce' },
+          { col: 0, row: 4, wCols: 4, hRows: 1, fixture: 'shelf_seafood_ice' },
+        ],
+        SE: [
+          { col: 1, row: 0, wCols: 3, hRows: 2, fixture: 'shelf_produce' },
+          { col: 1, row: 4, wCols: 4, hRows: 1, fixture: 'shelf_seafood_ice' },
+        ],
+      };
+    },
+  },
+  deli_bakery_court: {
+    label: 'DELI & BAKERY COURT',
+    buildQuadrants(rng) {
+      const pastryFix = rng() < 0.5 ? 'shelf_snacks' : 'shelf_beverages';
+      return {
+        NW: [
+          { col: 0, row: 0, wCols: 1, hRows: 4, fixture: 'shelf_deli_counter' },
+          { col: 3, row: 1, wCols: 2, hRows: 3, fixture: pastryFix },
+        ],
+        NE: [
+          { col: 0, row: 1, wCols: 2, hRows: 3, fixture: 'shelf_promo_bin' },
+          { col: 4, row: 0, wCols: 1, hRows: 4, fixture: 'shelf_deli_counter' },
+        ],
+        SW: [
+          { col: 0, row: 0, wCols: 1, hRows: 4, fixture: 'shelf_deli_counter' },
+          { col: 3, row: 1, wCols: 2, hRows: 3, fixture: 'shelf_snacks' },
+        ],
+        SE: [
+          { col: 0, row: 1, wCols: 2, hRows: 3, fixture: 'shelf_beverages' },
+          { col: 4, row: 0, wCols: 1, hRows: 4, fixture: 'shelf_deli_counter' },
+        ],
+      };
+    },
+  },
+  freezer_corridor: {
+    label: 'COLD BUNKER AISLE',
+    buildQuadrants(rng) {
+      const horizontal = rng() < 0.45;
+      const map = {};
+      for (const quad of QUADRANT_ORIGINS) {
+        if (horizontal) {
+          map[quad.id] = [
+            { col: 0, row: 0, wCols: 4, hRows: 2, fixture: 'shelf_frozen' },
+            { col: 0, row: 4, wCols: 4, hRows: 1, fixture: 'shelf_beverages' },
+          ];
+        } else {
+          map[quad.id] = [
+            { col: 0, row: 0, wCols: 2, hRows: 4, fixture: 'shelf_frozen' },
+            { col: 4, row: 0, wCols: 1, hRows: 4, fixture: 'shelf_frozen' },
+          ];
+        }
+      }
+      return map;
+    },
+  },
+  wholesale_bay: {
+    label: 'SUKI WHOLESALE BAY',
+    buildQuadrants(rng) {
+      const wideMode = rng() < 0.5;
+      const map = {};
+      for (const quad of QUADRANT_ORIGINS) {
+        if (wideMode) {
+          map[quad.id] = [
+            { col: 0, row: 0, wCols: 4, hRows: 2, fixture: 'shelf_pallet' },
+            { col: 0, row: 4, wCols: 3, hRows: 1, fixture: 'shelf_clearance' },
+          ];
+        } else {
+          map[quad.id] = [
+            { col: 0, row: 0, wCols: 2, hRows: 3, fixture: 'shelf_pallet' },
+            { col: 4, row: 0, wCols: 1, hRows: 4, fixture: 'shelf_dry' },
+          ];
+        }
+      }
+      return map;
+    },
+  },
+  promo_atrium: {
+    label: 'PUREGOLD PROMO FOYER',
+    buildQuadrants() {
+      return {
+        NW: [{ col: 0, row: 0, wCols: 2, hRows: 2, fixture: 'shelf_promo_bin' }],
+        NE: [{ col: 3, row: 0, wCols: 2, hRows: 2, fixture: 'shelf_endcap' }],
+        SW: [{ col: 0, row: 3, wCols: 2, hRows: 2, fixture: 'shelf_checkout' }],
+        SE: [{ col: 3, row: 3, wCols: 2, hRows: 2, fixture: 'shelf_register_booth' }],
+      };
+    },
+  },
+};
 
 function hashString(str) {
   let h = 2166136261 >>> 0;
@@ -153,7 +354,15 @@ function createEmptyChunkGrid(size) {
   return grid;
 }
 
-function buildFloorAccents(grid, obstacles, floorId, rng) {
+function selectZoneType(floorId, cx, cy, rng, profile) {
+  if (cx === 0 && cy === 0 && (floorId === 'main_market' || floorId === 'checkout_concourse')) {
+    return 'promo_atrium';
+  }
+  const zones = profile.zones || ['grocery_aisles'];
+  return zones[Math.floor(rng() * zones.length)];
+}
+
+function buildFloorAccents(grid, obstacles, floorId, zoneType, rng) {
   const size = CHUNK_CONFIG.tilesPerChunk;
   const tileSize = CHUNK_CONFIG.tileSize;
   const floorCfg = STORE_FLOORS[floorId] || STORE_FLOORS.main_market;
@@ -177,26 +386,47 @@ function buildFloorAccents(grid, obstacles, floorId, rng) {
     });
   };
 
-  // Subtle boulevard & cross-aisle floor stripe runners
+  if (zoneType === 'promo_atrium') {
+    for (const [tx, ty] of [
+      [7, 6],
+      [8, 6],
+      [7, 9],
+      [8, 9],
+    ]) {
+      addAccent(tx, ty, 'promo_mat', 'horizontal');
+    }
+    addAccent(6, 7, 'queue_chevron', 'horizontal');
+    addAccent(9, 8, 'queue_chevron', 'horizontal');
+  }
+
   for (const ty of [1, 7, 8, 14]) {
     for (const tx of [3, 4, 11, 12]) {
-      if (rng() < 0.45) {
+      if (rng() < 0.42) {
         addAccent(tx, ty, 'aisle_stripe', 'horizontal');
       }
     }
   }
   for (const tx of [1, 7, 8, 14]) {
     for (const ty of [3, 4, 11, 12]) {
-      if (rng() < 0.45) {
+      if (rng() < 0.42) {
         addAccent(tx, ty, 'aisle_stripe', 'vertical');
       }
     }
   }
 
-  // Contextual accents beside checkout lanes & warehouse pallets
   for (const obs of obstacles) {
-    if (obs.textureKey === 'shelf_checkout') {
+    if (obs.textureKey === 'shelf_checkout' || obs.textureKey === 'shelf_register_booth') {
       addAccent(obs.col, obs.row + obs.hRows, 'checkout_lane', 'horizontal');
+      addAccent(obs.col, obs.row - 1, 'queue_chevron', 'vertical');
+    } else if (obs.textureKey === 'shelf_seafood_ice' || obs.textureKey === 'shelf_produce') {
+      addAccent(obs.col, obs.row - 1, 'wet_tile', 'horizontal');
+      addAccent(obs.col, obs.row + obs.hRows, 'wet_tile', 'horizontal');
+    } else if (
+      obs.textureKey === 'shelf_endcap' ||
+      obs.textureKey === 'shelf_promo_bin' ||
+      obs.textureKey === 'shelf_deli_counter'
+    ) {
+      addAccent(obs.col, obs.row + obs.hRows, 'promo_mat', 'horizontal');
     } else if (obs.textureKey === 'shelf_pallet' || (floorId === 'stockroom' && rng() < 0.4)) {
       addAccent(obs.col, obs.row - 1, 'caution_mat', 'horizontal');
     }
@@ -206,7 +436,7 @@ function buildFloorAccents(grid, obstacles, floorId, rng) {
 }
 
 /**
- * Generates a deterministic 16x16 supermarket chunk at `(cx, cy)` for the given seed and floor.
+ * Generates a deterministic 16x16 architecturally zoned supermarket chunk at `(cx, cy)`.
  * Guarantees 2-tile walkable edges on all 4 sides (forming 4-tile cross-chunk boulevards),
  * 2-tile central cross-aisles, zero dead-end cages, and a clear 4x4 central plaza at `(0, 0)`.
  *
@@ -224,41 +454,49 @@ export function generateChunk(seed, floorId = 'main_market', cx = 0, cy = 0) {
   const profile = FLOOR_DEPARTMENT_PROFILES[safeFloorId] || FLOOR_DEPARTMENT_PROFILES.main_market;
   const isOriginChunk = cx === 0 && cy === 0;
 
+  const zoneType = selectZoneType(safeFloorId, cx, cy, rng, profile);
+  const blueprint = ZONE_BLUEPRINTS[zoneType] || ZONE_BLUEPRINTS.grocery_aisles;
+  const quadrantSpec = blueprint.buildQuadrants(rng, profile);
+  const aisleNumber = (Math.abs(cx * 7 + cy * 11) % 18) + 1;
+  const zoneLabel =
+    zoneType === 'grocery_aisles'
+      ? `AISLE ${String(aisleNumber).padStart(2, '0')} · ${STORE_FLOORS[safeFloorId].code}`
+      : `${blueprint.label} · ${STORE_FLOORS[safeFloorId].code}`;
+
   const obstacles = [];
   let obsIdx = 0;
 
   for (const quad of QUADRANT_ORIGINS) {
-    // Occasionally leave a quadrant open as a promo/intersection court (~12%)
-    if (!isOriginChunk && rng() < 0.12) continue;
+    // Occasionally leave one non-origin quadrant open as a promotional court (~8%)
+    if (!isOriginChunk && rng() < 0.08) continue;
 
-    // Pick pattern; on chunk (0,0) keep selecting or shifting away from central 4x4 plaza (6..9, 6..9)
-    const startIdx = Math.floor(rng() * QUADRANT_PATTERNS.length);
-    let chosenBlocks = [];
+    const rawBlocks = quadrantSpec[quad.id] || [];
+    let worldBlocks = rawBlocks.map((b) => ({
+      col: quad.ox + b.col,
+      row: quad.oy + b.row,
+      wCols: b.wCols,
+      hRows: b.hRows,
+      fixture: b.fixture,
+    }));
 
-    for (let attempt = 0; attempt < QUADRANT_PATTERNS.length; attempt += 1) {
-      const pattern = QUADRANT_PATTERNS[(startIdx + attempt) % QUADRANT_PATTERNS.length];
-      const worldBlocks = pattern.map((b) => ({
-        col: quad.ox + b.col,
-        row: quad.oy + b.row,
-        wCols: b.wCols,
-        hRows: b.hRows,
-      }));
-
-      if (!isOriginChunk || worldBlocks.every((b) => !overlapsCentralPlaza(b.col, b.row, b.wCols, b.hRows))) {
-        chosenBlocks = worldBlocks;
-        break;
-      }
+    if (
+      isOriginChunk &&
+      worldBlocks.some((b) => overlapsCentralPlaza(b.col, b.row, b.wCols, b.hRows))
+    ) {
+      const safeCol = quad.ox === 2 ? 2 : 12;
+      const safeRow = quad.oy === 2 ? 2 : 12;
+      const fallbackFixture =
+        worldBlocks[0]?.fixture || profile.fixtures[Math.floor(rng() * profile.fixtures.length)];
+      worldBlocks = [
+        { col: safeCol, row: safeRow, wCols: 2, hRows: 2, fixture: fallbackFixture },
+      ];
     }
 
-    // Fallback compact block in outer corner of quadrant if origin chunk clipped
-    if (chosenBlocks.length === 0 && isOriginChunk) {
-      const safeCol = quad.ox === 2 ? 2 : 10;
-      const safeRow = quad.oy === 2 ? 2 : 10;
-      chosenBlocks = [{ col: safeCol, row: safeRow, wCols: 3, hRows: 2 }];
-    }
-
-    for (const block of chosenBlocks) {
-      const fixtureId = profile.fixtures[Math.floor(rng() * profile.fixtures.length)];
+    for (const block of worldBlocks) {
+      const fixtureId =
+        block.fixture && OBSTACLE_FIXTURES[block.fixture]
+          ? block.fixture
+          : profile.fixtures[Math.floor(rng() * profile.fixtures.length)];
       const meta = OBSTACLE_FIXTURES[fixtureId] || OBSTACLE_FIXTURES.shelf_dry;
 
       for (let ty = block.row; ty < block.row + block.hRows; ty += 1) {
@@ -289,7 +527,7 @@ export function generateChunk(seed, floorId = 'main_market', cx = 0, cy = 0) {
     }
   }
 
-  const floorAccents = buildFloorAccents(grid, obstacles, safeFloorId, rng).map((a) => ({
+  const floorAccents = buildFloorAccents(grid, obstacles, safeFloorId, zoneType, rng).map((a) => ({
     ...a,
     worldX: cx * chunkPx + a.x,
     worldY: cy * chunkPx + a.y,
@@ -298,6 +536,9 @@ export function generateChunk(seed, floorId = 'main_market', cx = 0, cy = 0) {
   return {
     seed,
     floorId: safeFloorId,
+    zoneType,
+    zoneLabel,
+    aisleNumber,
     cx,
     cy,
     key: chunkKey(cx, cy),
@@ -327,14 +568,16 @@ export function validateChunk(chunk) {
   if (!chunk || !Array.isArray(chunk.grid)) {
     return { valid: false, errors: ['Missing chunk grid'] };
   }
-  if (chunk.grid.length !== expectedSize || chunk.grid.some((r) => !Array.isArray(r) || r.length !== expectedSize)) {
+  if (
+    chunk.grid.length !== expectedSize ||
+    chunk.grid.some((r) => !Array.isArray(r) || r.length !== expectedSize)
+  ) {
     return { valid: false, errors: [`Chunk grid must be ${expectedSize}x${expectedSize}`] };
   }
 
   const { grid, cx, cy, obstacles } = chunk;
   const isSolid = (tx, ty) => grid[ty]?.[tx] !== 'floor';
 
-  // 1. Outer 2-tile edges and central 2-tile cross-aisles must always be walkable
   for (let ty = 0; ty < expectedSize; ty += 1) {
     for (let tx = 0; tx < expectedSize; tx += 1) {
       const mustBeAisle =
@@ -357,7 +600,6 @@ export function validateChunk(chunk) {
     }
   }
 
-  // 2. No 1-tile pinch corridors or diagonal corner pinches
   for (let ty = 1; ty < expectedSize - 1; ty += 1) {
     for (let tx = 1; tx < expectedSize - 1; tx += 1) {
       if (grid[ty][tx] === 'floor') {
@@ -383,7 +625,6 @@ export function validateChunk(chunk) {
     }
   }
 
-  // 3. 100% BFS floor connectivity
   let totalFloor = 0;
   for (let ty = 0; ty < expectedSize; ty += 1) {
     for (let tx = 0; tx < expectedSize; tx += 1) {
@@ -422,7 +663,6 @@ export function validateChunk(chunk) {
     errors.push(`Floor disconnected: ${visited.size}/${totalFloor} reachable`);
   }
 
-  // 4. Obstacle separation check within chunk
   if (Array.isArray(obstacles)) {
     for (let i = 0; i < obstacles.length; i += 1) {
       for (let j = i + 1; j < obstacles.length; j += 1) {
@@ -450,95 +690,69 @@ function getChunkFromMap(chunksMap, cx, cy) {
     const entry = chunksMap.get(key);
     return entry?.chunk || entry || null;
   }
-  const entry = chunksMap[key];
-  return entry?.chunk || entry || null;
-}
-
-function hasAnyLoadedChunks(chunksMap) {
-  if (!chunksMap) return false;
-  if (typeof chunksMap.size === 'number') return chunksMap.size > 0;
-  return Object.keys(chunksMap).length > 0;
+  return chunksMap[key]?.chunk || chunksMap[key] || null;
 }
 
 /**
- * Checks whether a circular footprint centered at `(x, y)` is clear of obstacles inside loaded chunks.
+ * Finds a nearby unobstructed world coordinate `(x, y)` cleared from any obstacle in loaded chunks.
  *
- * @param {Map|object} chunksMap
- * @param {number} x
- * @param {number} y
- * @param {number} [clearanceRadius=16]
- * @returns {boolean}
- */
-export function isPointOpenInChunks(chunksMap, x, y, clearanceRadius = 16) {
-  if (!hasAnyLoadedChunks(chunksMap)) return true;
-
-  const r = Math.max(1, clearanceRadius);
-  const minChunk = worldToChunk(x - r, y - r);
-  const maxChunk = worldToChunk(x + r, y + r);
-
-  for (let cy = minChunk.cy; cy <= maxChunk.cy; cy += 1) {
-    for (let cx = minChunk.cx; cx <= maxChunk.cx; cx += 1) {
-      const chunk = getChunkFromMap(chunksMap, cx, cy);
-      if (!chunk) return false;
-
-      for (const obs of chunk.obstacles || []) {
-        const closestX = Math.max(obs.x, Math.min(x, obs.x + obs.width));
-        const closestY = Math.max(obs.y, Math.min(y, obs.y + obs.height));
-        const dx = x - closestX;
-        const dy = y - closestY;
-        if (dx * dx + dy * dy < r * r) {
-          return false;
-        }
-      }
-    }
-  }
-
-  return true;
-}
-
-/**
- * Searches outward from `(x, y)` to find the nearest unobstructed world point inside loaded chunks.
- *
- * @param {Map|object} chunksMap
- * @param {number} x
- * @param {number} y
- * @param {number} [clearanceRadius=20]
+ * @param {Map|Record<string, object>} chunksMap
+ * @param {number} targetX
+ * @param {number} targetY
+ * @param {number} [clearanceRadius=22]
  * @returns {{ x: number, y: number }}
  */
-export function findNearestOpenPoint(chunksMap, x, y, clearanceRadius = 20) {
-  if (!hasAnyLoadedChunks(chunksMap)) return { x, y };
-  if (isPointOpenInChunks(chunksMap, x, y, clearanceRadius)) {
-    return { x, y };
-  }
+export function findNearestOpenPoint(chunksMap, targetX, targetY, clearanceRadius = 22) {
+  const tx = Number(targetX) || 0;
+  const ty = Number(targetY) || 0;
+  const obstacles = [];
+  const { cx: baseCx, cy: baseCy } = worldToChunk(tx, ty);
 
-  for (let dist = 20; dist <= 560; dist += 24) {
-    const steps = dist <= 80 ? 12 : 20;
-    for (let i = 0; i < steps; i += 1) {
-      const angle = (i / steps) * Math.PI * 2;
-      const cx = x + Math.cos(angle) * dist;
-      const cy = y + Math.sin(angle) * dist;
-      if (isPointOpenInChunks(chunksMap, cx, cy, clearanceRadius)) {
-        return { x: cx, y: cy };
+  for (let dy = -1; dy <= 1; dy += 1) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      const chunk = getChunkFromMap(chunksMap, baseCx + dx, baseCy + dy);
+      if (chunk?.obstacles) {
+        obstacles.push(...chunk.obstacles);
       }
     }
   }
 
-  // Fallback: pick nearest open boulevard center across loaded chunks
-  let best = { x, y };
-  let bestDist = Infinity;
-  const values = typeof chunksMap.values === 'function' ? chunksMap.values() : Object.values(chunksMap);
-  for (const entry of values) {
-    const chunk = entry?.chunk || entry;
-    if (!chunk) continue;
-    const centerX = chunk.worldX + CHUNK_CONFIG.chunkPx / 2;
-    const centerY = chunk.worldY + CHUNK_CONFIG.chunkPx / 2;
-    if (isPointOpenInChunks(chunksMap, centerX, centerY, clearanceRadius)) {
-      const d = Math.hypot(centerX - x, centerY - y);
-      if (d < bestDist) {
-        bestDist = d;
-        best = { x: centerX, y: centerY };
+  const isFree = (px, py) => {
+    for (const obs of obstacles) {
+      const cx = Math.max(obs.x, Math.min(px, obs.x + obs.width));
+      const cy = Math.max(obs.y, Math.min(py, obs.y + obs.height));
+      const dx = px - cx;
+      const dy = py - cy;
+      if (dx * dx + dy * dy < clearanceRadius * clearanceRadius) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  if (isFree(tx, ty)) {
+    return { x: tx, y: ty };
+  }
+
+  for (let ring = 1; ring <= 14; ring += 1) {
+    const stepRadius = ring * 24;
+    const samples = 12 + ring * 4;
+    for (let i = 0; i < samples; i += 1) {
+      const ang = (Math.PI * 2 * i) / samples;
+      const candX = tx + Math.cos(ang) * stepRadius;
+      const candY = ty + Math.sin(ang) * stepRadius;
+      if (isFree(candX, candY)) {
+        return { x: candX, y: candY };
       }
     }
   }
-  return best;
+
+  const fallbackChunk = getChunkFromMap(chunksMap, baseCx, baseCy);
+  if (fallbackChunk) {
+    return {
+      x: fallbackChunk.worldX + CHUNK_CONFIG.chunkPx / 2,
+      y: fallbackChunk.worldY + CHUNK_CONFIG.chunkPx / 2,
+    };
+  }
+  return { x: tx, y: ty };
 }

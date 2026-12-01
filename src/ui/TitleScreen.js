@@ -44,6 +44,8 @@ const BESTIARY_SIGILS = {
   frost_crawler: { code: 'FC', accent: '#67e8f9', bg: '#083344' },
   pallet_hauler: { code: 'PH', accent: '#fbbf24', bg: '#451a03' },
   grease_fiend: { code: 'GF', accent: '#fb923c', bg: '#431407' },
+  wet_slinker: { code: 'WS', accent: '#2dd4bf', bg: '#042f2e' },
+  receipt_wraith: { code: 'RW', accent: '#fef08a', bg: '#14532d' },
 };
 
 function escapeHtml(text) {

@@ -67,6 +67,8 @@ export const ENEMY_TEXTURES = {
   frost_crawler: 'enemy_frost_crawler',
   pallet_hauler: 'enemy_pallet_hauler',
   grease_fiend: 'enemy_grease_fiend',
+  wet_slinker: 'enemy_wet_slinker',
+  receipt_wraith: 'enemy_receipt_wraith',
 };
 
 export const ENEMY_DISPLAY_SIZE = {
@@ -78,6 +80,8 @@ export const ENEMY_DISPLAY_SIZE = {
   frost_crawler: 34,
   pallet_hauler: 54,
   grease_fiend: 32,
+  wet_slinker: 34,
+  receipt_wraith: 36,
 };
 
 export const ENEMY_MASS = {
@@ -89,6 +93,8 @@ export const ENEMY_MASS = {
   frost_crawler: 1.1,
   pallet_hauler: 4.6,
   grease_fiend: 0.9,
+  wet_slinker: 1.15,
+  receipt_wraith: 1.5,
 };
 
 export const SPLAT_KEYS = ['splat_0', 'splat_1', 'splat_2'];
@@ -101,6 +107,8 @@ export const SPLAT_COLORS = {
   frost_crawler: 0x67e8f9,
   pallet_hauler: 0xd97706,
   grease_fiend: 0xf97316,
+  wet_slinker: 0x2dd4bf,
+  receipt_wraith: 0xfef08a,
   boss: 0xfacc15,
 };
 

@@ -85,6 +85,36 @@ export const STORE_FLOORS = {
     xpMult: 1.2,
     speedMult: 1.0,
   },
+  wet_produce: {
+    id: 'wet_produce',
+    code: 'GF',
+    name: 'Fresh Market & Wet Produce',
+    badgeLabel: 'GF • FRESH & WET MARKET',
+    floorBase: '#e4f0ea',
+    floorAlt: '#d6e7de',
+    grout: '#aecab9',
+    aisleStripe: '#0d9488',
+    accent: '#0d9488',
+    hazard: '#facc15',
+    creditMult: 1.1,
+    xpMult: 1.15,
+    speedMult: 1.04,
+  },
+  checkout_concourse: {
+    id: 'checkout_concourse',
+    code: '4F',
+    name: 'Suki Wholesale & Checkout Concourse',
+    badgeLabel: '4F • SUKI WHOLESALE BAY',
+    floorBase: '#f3f1e4',
+    floorAlt: '#e8e5d0',
+    grout: '#c8c3a3',
+    aisleStripe: '#15803d',
+    accent: '#eab308',
+    hazard: '#16a34a',
+    creditMult: 1.3,
+    xpMult: 1.15,
+    speedMult: 1.02,
+  },
 };
 
 export const STORE_FLOOR_ORDER = [
@@ -92,6 +122,8 @@ export const STORE_FLOOR_ORDER = [
   'cold_storage',
   'stockroom',
   'deli_bakery',
+  'wet_produce',
+  'checkout_concourse',
 ];
 
 export const WAVE_DURATIONS = [30, 45, 60];
@@ -562,6 +594,31 @@ export const ENEMIES = {
     knockbackResist: 1.0,
     exclusiveFloor: 'deli_bakery',
   },
+  wet_slinker: {
+    id: 'wet_slinker',
+    name: 'Wet-Market Slinker',
+    hp: 52,
+    speed: 168,
+    radius: 13,
+    damage: 15,
+    chillMs: 900,
+    credits: 9,
+    xp: 19,
+    knockbackResist: 0.9,
+    exclusiveFloor: 'wet_produce',
+  },
+  receipt_wraith: {
+    id: 'receipt_wraith',
+    name: 'Overdue Receipt Wraith',
+    hp: 76,
+    speed: 132,
+    radius: 14,
+    damage: 18,
+    credits: 16,
+    xp: 24,
+    knockbackResist: 0.75,
+    exclusiveFloor: 'checkout_concourse',
+  },
 };
 
 export const BESTIARY_ENTRIES = [
@@ -628,6 +685,22 @@ export const BESTIARY_ENTRIES = [
     floorTag: '3F · DELI & BAKERY',
     threat: 'VOLATILE',
     tip: 'Erratic burning fryer demon that erupts in an amber grease blast upon defeat — keep clear!',
+  },
+  {
+    id: 'wet_slinker',
+    category: 'enemy',
+    name: 'Wet-Market Slinker',
+    floorTag: 'GF · FRESH & WET MARKET',
+    threat: 'ICE FLANKER',
+    tip: 'Slick seafood-counter prowler that lunges across wet terrazzo and chills employees on contact.',
+  },
+  {
+    id: 'receipt_wraith',
+    category: 'enemy',
+    name: 'Overdue Receipt Wraith',
+    floorTag: '4F · SUKI WHOLESALE BAY',
+    threat: 'REGISTER PHANTOM',
+    tip: 'Armored wholesale register specter — drops rich Suki credit hauls when broken.',
   },
   {
     id: 'boss_pallet_golem',

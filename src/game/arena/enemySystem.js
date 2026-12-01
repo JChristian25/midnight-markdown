@@ -110,6 +110,8 @@ export class EnemySystem {
       if (floorId === 'cold_storage' && floorRoll < 0.25) return 'frost_crawler';
       if (floorId === 'stockroom' && floorRoll < 0.24) return 'pallet_hauler';
       if (floorId === 'deli_bakery' && floorRoll < 0.25) return 'grease_fiend';
+      if (floorId === 'wet_produce' && floorRoll < 0.28) return 'wet_slinker';
+      if (floorId === 'checkout_concourse' && floorRoll < 0.28) return 'receipt_wraith';
     }
 
     const entries = [
@@ -748,8 +750,11 @@ export class EnemySystem {
     const s = this.scene;
     if (!s.combatActive || s.invulnTimerMs > 0) return;
     if (!enemy?.active || enemy.isDead) return;
-    if (enemy.enemyType === 'frost_crawler') {
-      s.playerChillMs = Math.max(s.playerChillMs || 0, ENEMIES.frost_crawler.chillMs || 1400);
+    if (enemy.enemyType === 'frost_crawler' || enemy.enemyType === 'wet_slinker') {
+      s.playerChillMs = Math.max(
+        s.playerChillMs || 0,
+        ENEMIES[enemy.enemyType]?.chillMs || 900
+      );
     }
     s._applyPlayerDamage(enemy.damage);
   }
@@ -782,7 +787,11 @@ export class EnemySystem {
               ? 0xf97316
               : enemyType === 'pallet_hauler'
                 ? 0xd97706
-                : 0x65a30d;
+                : enemyType === 'wet_slinker'
+                  ? 0x2dd4bf
+                  : enemyType === 'receipt_wraith'
+                    ? 0xfef08a
+                    : 0x65a30d;
 
     s._spawnFloorSplat(x, y, enemyType);
     s._spawnSmoke(x, y, popColor, enemyType === 'frozen_meal' || enemyType === 'pallet_hauler' ? 4 : 2);

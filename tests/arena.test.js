@@ -348,12 +348,14 @@ describe('infiniteWorld chunk streaming & validation', () => {
     expect(chunkKey(-2, 3)).toBe('-2,3');
   });
 
-  it('generates deterministic, pinch-free 16x16 supermarket chunks across all 4 store floors with 4-tile cross-chunk boulevards', () => {
+  it('generates deterministic, pinch-free 16x16 supermarket chunks across all 6 store floors with architectural zone blueprints', () => {
     const first = generateChunk(9999, 'main_market', 2, -1);
     const repeat = generateChunk(9999, 'main_market', 2, -1);
     expect(first).toEqual(repeat);
+    expect(STORE_FLOOR_ORDER).toHaveLength(6);
 
     const seenFixtures = new Set();
+    const seenZones = new Set();
 
     for (const floorId of STORE_FLOOR_ORDER) {
       for (let cy = -2; cy <= 2; cy += 1) {
@@ -365,6 +367,9 @@ describe('infiniteWorld chunk streaming & validation', () => {
             `Chunk (${cx},${cy}) on ${floorId} failed: ${check.errors.join('; ')}`
           ).toBe(true);
           expect(chunk.grid).toHaveLength(16);
+          expect(chunk.zoneType).toBeTruthy();
+          expect(chunk.zoneLabel).toBeTruthy();
+          seenZones.add(chunk.zoneType);
 
           // Verify outer 2-tile borders + central 2-tile cross-aisles are always floor
           for (let i = 0; i < 16; i += 1) {
@@ -397,6 +402,18 @@ describe('infiniteWorld chunk streaming & validation', () => {
       }
     }
 
+    for (const expectedZone of [
+      'grocery_aisles',
+      'checkout_bank',
+      'fresh_market_plaza',
+      'deli_bakery_court',
+      'freezer_corridor',
+      'wholesale_bay',
+      'promo_atrium',
+    ]) {
+      expect(seenZones.has(expectedZone), `Missing zone blueprint: ${expectedZone}`).toBe(true);
+    }
+
     for (const expectedFixture of [
       'shelf_dry',
       'shelf_snacks',
@@ -406,8 +423,13 @@ describe('infiniteWorld chunk streaming & validation', () => {
       'shelf_produce',
       'shelf_checkout',
       'shelf_pallet',
+      'shelf_endcap',
+      'shelf_deli_counter',
+      'shelf_seafood_ice',
+      'shelf_promo_bin',
+      'shelf_register_booth',
     ]) {
-      expect(seenFixtures.has(expectedFixture)).toBe(true);
+      expect(seenFixtures.has(expectedFixture), `Missing fixture: ${expectedFixture}`).toBe(true);
     }
   });
 
@@ -584,6 +606,8 @@ describe('ensureTextures', () => {
     expect(created.get('floor_cold_storage')).toEqual({ w: 80, h: 80 });
     expect(created.get('floor_stockroom')).toEqual({ w: 80, h: 80 });
     expect(created.get('floor_deli_bakery')).toEqual({ w: 80, h: 80 });
+    expect(created.get('floor_wet_produce')).toEqual({ w: 80, h: 80 });
+    expect(created.get('floor_checkout_concourse')).toEqual({ w: 80, h: 80 });
     expect(created.get('floor_tile')).toEqual({ w: 40, h: 40 });
 
     // Confirm bright cream & icy palettes instead of dark dungeon slate
@@ -591,8 +615,10 @@ describe('ensureTextures', () => {
     expect(floorFillColors.get('floor_cold_storage')).toContain(0xe1f2f8);
     expect(floorFillColors.get('floor_stockroom')).toContain(0xeae2d3);
     expect(floorFillColors.get('floor_deli_bakery')).toContain(0xf6ebd7);
+    expect(floorFillColors.get('floor_wet_produce')).toContain(0xe4f0ea);
+    expect(floorFillColors.get('floor_checkout_concourse')).toContain(0xf3f1e4);
 
-    // 8 crisp 40x40 supermarket furniture fixtures + accents
+    // 13 crisp 40x40 supermarket furniture fixtures + 6 floor accents
     for (const key of [
       'shelf_dry',
       'shelf_snacks',
@@ -602,12 +628,22 @@ describe('ensureTextures', () => {
       'shelf_produce',
       'shelf_checkout',
       'shelf_pallet',
+      'shelf_endcap',
+      'shelf_deli_counter',
+      'shelf_seafood_ice',
+      'shelf_promo_bin',
+      'shelf_register_booth',
       'accent_aisle_stripe',
       'accent_caution_mat',
       'accent_checkout_lane',
+      'accent_wet_tile',
+      'accent_promo_mat',
+      'accent_queue_chevron',
     ]) {
       expect(created.get(key)).toEqual({ w: 40, h: 40 });
     }
+    expect(created.get('enemy_wet_slinker')).toEqual({ w: 34, h: 34 });
+    expect(created.get('enemy_receipt_wraith')).toEqual({ w: 36, h: 36 });
 
     // New mini-bosses, portal, and boss projectiles
     expect(created.get('boss_pallet_golem')).toEqual({ w: 128, h: 128 });
@@ -978,17 +1014,28 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     }
     expect(scene.activeAcidPuddles.length).toBeGreaterThan(0);
 
-    // Verify floor-exclusive enemy spawning & defeat blast (Deli Fryer Imp)
+    // Verify floor-exclusive enemy spawning & defeat blast (Deli Fryer Imp, Wet-Market Slinker, Receipt Wraith)
     const crawler = scene.debugSpawnEnemy('frost_crawler', px + 90, py + 40);
     const hauler = scene.debugSpawnEnemy('pallet_hauler', px - 90, py - 40);
     const imp = scene.debugSpawnEnemy('grease_fiend', px + 80, py - 60);
+    const slinker = scene.debugSpawnEnemy('wet_slinker', px - 100, py + 60);
+    const wraith = scene.debugSpawnEnemy('receipt_wraith', px + 115, py + 70);
     expect(crawler.enemyType).toBe('frost_crawler');
     expect(hauler.enemyType).toBe('pallet_hauler');
     expect(imp.enemyType).toBe('grease_fiend');
+    expect(slinker.enemyType).toBe('wet_slinker');
+    expect(wraith.enemyType).toBe('receipt_wraith');
     expect(scene.getDebugSnapshot().enemyTypesPresent).toEqual(
-      expect.arrayContaining(['frost_crawler', 'pallet_hauler', 'grease_fiend'])
+      expect.arrayContaining([
+        'frost_crawler',
+        'pallet_hauler',
+        'grease_fiend',
+        'wet_slinker',
+        'receipt_wraith',
+      ])
     );
     expect(() => scene._damageEnemy(imp, imp.hp + 50)).not.toThrow();
+    expect(() => scene._damageEnemy(wraith, wraith.hp + 50)).not.toThrow();
   });
 
   it('triggers Emergency Flash Dash + Strobe Flare, blinds nearby foes, petrifies Mannequins, and enforces cooldown', () => {

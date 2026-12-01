@@ -271,7 +271,11 @@ export class DebugSidebar {
             ? 'pallet_hauler'
             : floorId === 'deli_bakery'
               ? 'grease_fiend'
-              : 'weeping_mannequin';
+              : floorId === 'wet_produce'
+                ? 'wet_slinker'
+                : floorId === 'checkout_concourse'
+                  ? 'receipt_wraith'
+                  : 'weeping_mannequin';
       scene?.debugSpawnBehindPlayer?.(mobId);
     } else if (action === 'spawn-boss') {
       scene?.debugSpawnBoss?.('boss_pallet_golem');

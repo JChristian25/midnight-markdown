@@ -612,7 +612,11 @@ export class LightingRenderer {
                 ? 0xf97316
                 : enemy.enemyType === 'pallet_hauler'
                   ? 0xfacc15
-                  : 0xa3e635;
+                  : enemy.enemyType === 'wet_slinker'
+                    ? 0x2dd4bf
+                    : enemy.enemyType === 'receipt_wraith'
+                      ? 0xfef08a
+                      : 0xa3e635;
       const ang = Math.atan2(py - enemy.y, px - enemy.x);
       const fwd = enemy.enemyType === 'frozen_meal' || enemy.enemyType === 'pallet_hauler' ? 6 : 3.5;
       const spread = enemy.enemyType === 'frozen_meal' || enemy.enemyType === 'pallet_hauler' ? 6.5 : 3.8;

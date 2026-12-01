@@ -80,7 +80,13 @@ export class WorldStreamer {
           ? 'accent_caution_mat'
           : accent.type === 'checkout_lane'
             ? 'accent_checkout_lane'
-            : 'accent_aisle_stripe';
+            : accent.type === 'wet_tile'
+              ? 'accent_wet_tile'
+              : accent.type === 'promo_mat'
+                ? 'accent_promo_mat'
+                : accent.type === 'queue_chevron'
+                  ? 'accent_queue_chevron'
+                  : 'accent_aisle_stripe';
       const dec = s.add.image(accent.worldX, accent.worldY, texKey).setDepth(1);
       if (accent.type === 'aisle_stripe') {
         dec.setTint(stripeTint);
@@ -88,8 +94,11 @@ export class WorldStreamer {
         if (accent.orientation === 'vertical') {
           dec.setRotation(Math.PI / 2);
         }
-      } else {
+      } else if (accent.type === 'queue_chevron' && accent.orientation === 'horizontal') {
+        dec.setRotation(Math.PI / 2);
         dec.setAlpha(0.75);
+      } else {
+        dec.setAlpha(0.78);
       }
       accentSprites.push(dec);
     }
@@ -138,8 +147,10 @@ export class WorldStreamer {
         const isCooler =
           s.floorId === 'cold_storage' ||
           obs.textureKey === 'shelf_frozen' ||
+          obs.textureKey === 'shelf_seafood_ice' ||
           rackHash === 1;
-        const isClearance = rackHash === 2;
+        const isClearance =
+          rackHash === 2 || obs.textureKey === 'shelf_endcap' || obs.textureKey === 'shelf_promo_bin';
         const rgb = isCooler
           ? [56, 189, 248]
           : isClearance
@@ -187,6 +198,20 @@ export class WorldStreamer {
       }
     }
 
+    if (chunk.zoneLabel && typeof s.add.text === 'function') {
+      const zoneStencil = s.add
+        .text(centerX, centerY, chunk.zoneLabel, {
+          fontFamily: 'system-ui, -apple-system, sans-serif',
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#1e293b',
+        })
+        .setOrigin(0.5)
+        .setDepth(1.5)
+        .setAlpha(0.22);
+      decorLabels.push(zoneStencil);
+    }
+
     const accentRgb =
       s.floorId === 'cold_storage'
         ? [56, 189, 248]
@@ -194,7 +219,11 @@ export class WorldStreamer {
           ? [245, 158, 11]
           : s.floorId === 'deli_bakery'
             ? [251, 113, 133]
-            : [239, 68, 68];
+            : s.floorId === 'wet_produce'
+              ? [20, 184, 166]
+              : s.floorId === 'checkout_concourse'
+                ? [234, 179, 8]
+                : [239, 68, 68];
 
     const useAccent = ((chunk.cx + chunk.cy) & 1) !== 0;
     const emergencyLights = [

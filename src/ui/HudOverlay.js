@@ -1082,6 +1082,11 @@ export class HudOverlay {
           dotR = 2.8;
         } else if (en.t === 'grease_fiend') {
           dotColor = '#fb923c';
+        } else if (en.t === 'wet_slinker') {
+          dotColor = '#2dd4bf';
+        } else if (en.t === 'receipt_wraith') {
+          dotColor = '#fef9c3';
+          dotR = 2.6;
         } else if (en.t === 'spoiled_soda' || en.t === 's') {
           dotColor = '#f87171';
         }
