@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import {
+  COMBO_CONFIG,
   DASH_FLARE_CONFIG,
   SKILLS,
   WEAPONS,
@@ -248,12 +249,13 @@ export class WeaponSystem {
 
   updateWeapons(deltaMs) {
     const s = this.scene;
+    const cdStep = s.feverTimerMs > 0 ? deltaMs / COMBO_CONFIG.feverFireRateMult : deltaMs;
     for (const weapon of s.playerStats.weapons) {
       const id = weapon.id;
       if (!(id in s.weaponCooldowns)) {
         s.weaponCooldowns[id] = 0;
       }
-      s.weaponCooldowns[id] = Math.max(0, (s.weaponCooldowns[id] || 0) - deltaMs);
+      s.weaponCooldowns[id] = Math.max(0, (s.weaponCooldowns[id] || 0) - cdStep);
       if (s.weaponCooldowns[id] > 0) continue;
 
       if (id === 'cart') {
@@ -316,10 +318,11 @@ export class WeaponSystem {
       target.knockbackTimerMs = 220;
       target.setVelocity?.(target.knockbackVx, target.knockbackVy);
 
+      const hitRoll = s.rollCritDamage ? s.rollCritDamage(pulseDmg) : { damage: pulseDmg, isCrit: false };
       if (target.isBoss) {
-        s._damageBoss(target, pulseDmg);
+        s._damageBoss(target, hitRoll.damage, { isCrit: hitRoll.isCrit });
       } else {
-        s._damageEnemy(target, pulseDmg, { skipHitSfx: true });
+        s._damageEnemy(target, hitRoll.damage, { skipHitSfx: true, isCrit: hitRoll.isCrit });
       }
     }
   }
@@ -442,10 +445,11 @@ export class WeaponSystem {
       }
 
       s._spawnSparks(target.x, target.y, isTier3 ? 0xf87171 : isTier2 ? 0xfacc15 : 0x38bdf8, 5);
+      const hitRoll = s.rollCritDamage ? s.rollCritDamage(dmg) : { damage: dmg, isCrit: false };
       if (target.isBoss) {
-        s._damageBoss(target, dmg);
+        s._damageBoss(target, hitRoll.damage, { isCrit: hitRoll.isCrit });
       } else {
-        const killed = s._damageEnemy(target, dmg);
+        const killed = s._damageEnemy(target, hitRoll.damage, { isCrit: hitRoll.isCrit });
         if (killed && isTier2) {
           this.triggerInstantLethalDomino(target, dominoDmg, dirX, dirY, maxDominoDepth);
         }
@@ -624,10 +628,11 @@ export class WeaponSystem {
       target.slowFactor = Math.min(target.slowFactor || 1, isTier3 ? 0.5 : def.slowFactor);
 
       s._spawnSparks(target.x, target.y, 0x7dd3fc, 4);
+      const hitRoll = s.rollCritDamage ? s.rollCritDamage(dmg) : { damage: dmg, isCrit: false };
       if (target.isBoss) {
-        s._damageBoss(target, dmg);
+        s._damageBoss(target, hitRoll.damage, { isCrit: hitRoll.isCrit });
       } else {
-        s._damageEnemy(target, dmg);
+        s._damageEnemy(target, hitRoll.damage, { isCrit: hitRoll.isCrit });
       }
     }
 
@@ -778,10 +783,11 @@ export class WeaponSystem {
         if (pointToSegmentDist(candidate.x, candidate.y, px, py, x2, y2) <= hitRadius) {
           hitOnce.add(candidate);
           s._spawnSparks(candidate.x, candidate.y, isTier3 ? 0xfacc15 : 0xf87171, 4);
+          const hitRoll = s.rollCritDamage ? s.rollCritDamage(dmg) : { damage: dmg, isCrit: false };
           if (candidate.isBoss) {
-            s._damageBoss(candidate, dmg);
+            s._damageBoss(candidate, hitRoll.damage, { isCrit: hitRoll.isCrit });
           } else {
-            s._damageEnemy(candidate, dmg);
+            s._damageEnemy(candidate, hitRoll.damage, { isCrit: hitRoll.isCrit });
           }
         }
       }
@@ -907,10 +913,11 @@ export class WeaponSystem {
       target.knockbackTimerMs = 175;
       target.setVelocity?.(target.knockbackVx, target.knockbackVy);
 
+      const hitRoll = s.rollCritDamage ? s.rollCritDamage(dmg) : { damage: dmg, isCrit: false };
       if (target.isBoss) {
-        s._damageBoss(target, dmg);
+        s._damageBoss(target, hitRoll.damage, { isCrit: hitRoll.isCrit });
       } else {
-        s._damageEnemy(target, dmg);
+        s._damageEnemy(target, hitRoll.damage, { isCrit: hitRoll.isCrit });
       }
     }
 
@@ -1064,9 +1071,10 @@ export class WeaponSystem {
     if (proj.hitTargets?.has(enemy)) return;
     proj.hitTargets?.add(enemy);
 
-    const dmg = proj.damage || 12;
-    s._spawnSparks(proj.x, proj.y, 0xfef08a, 4);
-    s._damageEnemy(enemy, dmg);
+    const rawDmg = proj.damage || 12;
+    const hitRoll = s.rollCritDamage ? s.rollCritDamage(rawDmg) : { damage: rawDmg, isCrit: false };
+    s._spawnSparks(proj.x, proj.y, hitRoll.isCrit ? 0xfacc15 : 0xfef08a, hitRoll.isCrit ? 7 : 4);
+    s._damageEnemy(enemy, hitRoll.damage, { isCrit: hitRoll.isCrit });
 
     if ((proj.pierceRemaining || 0) > 0) {
       proj.pierceRemaining -= 1;
@@ -1114,7 +1122,8 @@ export class WeaponSystem {
       ttlMs: 220,
       maxTtlMs: 220,
     });
-    s._damageEnemy(target, damage, { skipHitSfx: true });
+    const hitRoll = s.rollCritDamage ? s.rollCritDamage(damage) : { damage, isCrit: false };
+    s._damageEnemy(target, hitRoll.damage, { skipHitSfx: true, isCrit: hitRoll.isCrit });
   }
 
   checkDominoChain(flyingEnemy, allEnemies) {

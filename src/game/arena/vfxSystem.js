@@ -119,25 +119,38 @@ export class VfxSystem {
     });
   }
 
-  spawnFloatingText(x, y, label, color) {
+  spawnFloatingText(x, y, label, color, opts = {}) {
     const s = this.scene;
+    while (s.floatingTexts.length >= 34) {
+      const oldest = s.floatingTexts.shift();
+      oldest?.text?.destroy?.();
+    }
+
+    const fontSize = Number(opts?.fontSize || 13);
+    const scalePop = Number(opts?.scalePop || 1.25);
+    const ttlMs = Number(opts?.ttlMs || 560);
+    const vy = Number(opts?.vy ?? -38);
+
     const text = s.add
       .text(x, y, label, {
         fontFamily: 'system-ui, -apple-system, sans-serif',
-        fontSize: '13px',
+        fontSize: `${fontSize}px`,
         fontStyle: 'bold',
         color,
         stroke: '#0f172a',
-        strokeThickness: 3,
+        strokeThickness: fontSize >= 16 ? 4 : 3,
       })
       .setOrigin(0.5)
       .setDepth(21);
 
+    text.setScale?.(scalePop);
+
     s.floatingTexts.push({
       text,
-      vy: -36,
-      ttlMs: 560,
-      maxTtlMs: 560,
+      vy,
+      ttlMs,
+      maxTtlMs: ttlMs,
+      scalePop,
     });
   }
 
@@ -294,6 +307,14 @@ export class VfxSystem {
       if (ft.ttlMs <= 0) {
         ft.text.destroy();
         continue;
+      }
+      const elapsedRatio = 1 - ft.ttlMs / ft.maxTtlMs;
+      if (elapsedRatio < 0.28) {
+        const popT = elapsedRatio / 0.28;
+        const curScale = (ft.scalePop || 1.25) + (1 - (ft.scalePop || 1.25)) * popT;
+        ft.text.setScale?.(curScale);
+      } else {
+        ft.text.setScale?.(1);
       }
       ft.text.y += ft.vy * dtSec;
       ft.text.setAlpha(Math.max(0, ft.ttlMs / ft.maxTtlMs));

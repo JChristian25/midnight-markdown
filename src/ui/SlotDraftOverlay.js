@@ -80,6 +80,7 @@ export class SlotDraftOverlay {
 
     this._lastRenderSignature = '';
     this._keyListenerAttached = false;
+    this._reelTimers = new Set();
 
     this._onClick = (event) => {
       const choiceBtn = event.target.closest('[data-choice-index]');
@@ -150,11 +151,12 @@ export class SlotDraftOverlay {
     const delayMs = idx * 80;
     const variantClass = getChoiceVariantClass(choice);
     const badgeClass = getChoiceBadgeClass(choice);
+    const jackpotClass = choice.isJackpot ? ' is-jackpot' : '';
 
     return `
       <button
         type="button"
-        class="slot-reel-card ${variantClass}"
+        class="slot-reel-card ${variantClass}${jackpotClass}"
         style="--reel-delay: ${delayMs}ms"
         data-choice-index="${idx}"
         data-choice-id="${escapeHtml(choice.id)}"
@@ -192,11 +194,30 @@ export class SlotDraftOverlay {
     `;
   }
 
+  _clearReelTimers() {
+    for (const id of this._reelTimers) {
+      clearTimeout(id);
+    }
+    this._reelTimers.clear();
+  }
+
+  _scheduleReelLocks(count = 3) {
+    this._clearReelTimers();
+    for (let i = 0; i < count; i += 1) {
+      const id = setTimeout(() => {
+        this._reelTimers.delete(id);
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'reel_lock', idx: i });
+      }, i * 85);
+      this._reelTimers.add(id);
+    }
+  }
+
   /**
    * Renders the compact bottom-docked slot terminal while phase === 'draft'; detaches otherwise.
    */
   render(state = this.runState.getSnapshot()) {
     if (state.phase !== 'draft' || !state.draft) {
+      this._clearReelTimers();
       this._detachKeys();
       this._lastRenderSignature = '';
       if (this.el.parentNode) {
@@ -287,12 +308,14 @@ export class SlotDraftOverlay {
     if (!this.el.parentNode) {
       this.root.appendChild(this.el);
     }
+    this._scheduleReelLocks(draft.choices.length);
   }
 
   /**
    * Detaches EventBus, keyboard, and click listeners and removes DOM cleanly.
    */
   destroy() {
+    this._clearReelTimers();
     this._detachKeys();
     this._unsub?.();
     this.el.removeEventListener('click', this._onClick);

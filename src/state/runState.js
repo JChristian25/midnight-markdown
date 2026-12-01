@@ -126,6 +126,7 @@ function createDefaultLifetimeStats() {
     totalStampsEarned: 0,
     bestTimeSec: 0,
     bestKills: 0,
+    bestCombo: 0,
     bestLoopCount: 0,
     bestBossKills: 0,
     bestLevel: 1,
@@ -188,6 +189,9 @@ export class RunState {
     this.nextMilestoneSec = getNextMilestoneSec(0);
     this.kills = 0;
     this.bossKills = 0;
+    this.comboCount = 0;
+    this.bestCombo = 0;
+    this.feverActive = false;
     this.activeBoss = null;
     this.activePortal = null;
     this.draft = null;
@@ -249,6 +253,7 @@ export class RunState {
           totalStampsEarned: Math.max(0, Math.floor(Number(parsed.lifetimeStats.totalStampsEarned) || 0)),
           bestTimeSec: Math.max(0, Number(parsed.lifetimeStats.bestTimeSec) || 0),
           bestKills: Math.max(0, Math.floor(Number(parsed.lifetimeStats.bestKills) || 0)),
+          bestCombo: Math.max(0, Math.floor(Number(parsed.lifetimeStats.bestCombo) || 0)),
           bestLoopCount: Math.max(0, Math.floor(Number(parsed.lifetimeStats.bestLoopCount) || 0)),
           bestBossKills: Math.max(0, Math.floor(Number(parsed.lifetimeStats.bestBossKills) || 0)),
           bestLevel: Math.max(1, Math.floor(Number(parsed.lifetimeStats.bestLevel) || 1)),
@@ -460,6 +465,15 @@ export class RunState {
         if (typeof payload?.loopCount === 'number') {
           this.timeLoopCount = Math.max(this.timeLoopCount, Math.max(0, Math.floor(payload.loopCount)));
         }
+      }),
+
+      this.bus.on(EVENTS.COMBO_UPDATED, (payload) => {
+        if (this.phase !== 'combat' && this.phase !== 'draft' && this.phase !== 'paused') return;
+        const count = Math.max(0, Math.floor(Number(payload?.comboCount) || 0));
+        const reportedBest = Math.max(0, Math.floor(Number(payload?.bestCombo) || count));
+        this.comboCount = count;
+        this.bestCombo = Math.max(this.bestCombo || 0, count, reportedBest);
+        this.feverActive = Boolean(payload?.feverActive);
       }),
 
       this.bus.on(EVENTS.ENEMY_DEFEATED, (payload) => {
@@ -675,6 +689,9 @@ export class RunState {
     if (this.kills > (prev.bestKills || 0) && this.kills >= 3) {
       newRecords.push('KILLS');
     }
+    if (this.bestCombo > (prev.bestCombo || 0) && this.bestCombo >= 10) {
+      newRecords.push('KILL STREAK');
+    }
     if (this.timeLoopCount > (prev.bestLoopCount || 0)) {
       newRecords.push('TIME LOOP');
     }
@@ -690,6 +707,7 @@ export class RunState {
       this.combatTimeElapsed
     );
     this.lifetimeStats.bestKills = Math.max(this.lifetimeStats.bestKills || 0, this.kills);
+    this.lifetimeStats.bestCombo = Math.max(this.lifetimeStats.bestCombo || 0, this.bestCombo);
     this.lifetimeStats.bestLoopCount = Math.max(
       this.lifetimeStats.bestLoopCount || 0,
       this.timeLoopCount
@@ -714,6 +732,7 @@ export class RunState {
         timeSec: Number(this.combatTimeElapsed.toFixed(1)),
         loopCount: this.timeLoopCount + 1,
         kills: this.kills,
+        bestCombo: this.bestCombo,
         bossKills: this.bossKills,
         level: this.level,
         floorCode,
@@ -836,6 +855,9 @@ export class RunState {
     this.nextMilestoneSec = getNextMilestoneSec(0);
     this.kills = 0;
     this.bossKills = 0;
+    this.comboCount = 0;
+    this.bestCombo = 0;
+    this.feverActive = false;
     this.activeBoss = null;
     this.activePortal = null;
     this.draft = null;
@@ -1527,6 +1549,56 @@ export class RunState {
   }
 
   /**
+   * Collects magnetic dropped gems, coins, or floor powerups without altering ENEMY_DEFEATED yields.
+   */
+  collectPickup({ credits = 0, xp = 0, heal = 0 } = {}) {
+    if (this.phase !== 'combat') return false;
+    const rawCredits = Math.max(0, Number(credits) || 0);
+    const rawXp = Math.max(0, Number(xp) || 0);
+    const rawHeal = Math.max(0, Math.round(Number(heal) || 0));
+
+    const floorDef = STORE_FLOORS[this.floorId];
+    const perm = computePermanentModifiers(this.metaUpgrades);
+
+    let healed = false;
+    if (rawCredits > 0) {
+      const gainedCredits = Math.max(
+        1,
+        Math.round(rawCredits * (floorDef?.creditMult || 1) * perm.economyMult)
+      );
+      this.credits += gainedCredits;
+      this.totalCreditsEarned += gainedCredits;
+    }
+
+    if (rawHeal > 0 && this.hp > 0) {
+      const { maxHp } = this._getDerivedStats();
+      const nextHp = Math.min(maxHp, this.hp + rawHeal);
+      if (nextHp !== this.hp) {
+        this.hp = nextHp;
+        healed = true;
+      }
+    }
+
+    let draftOpened = false;
+    if (rawXp > 0) {
+      const gainedXp = Math.max(
+        1,
+        Math.round(rawXp * (floorDef?.xpMult || 1) * perm.economyMult)
+      );
+      this.totalXpEarned += gainedXp;
+      draftOpened = this._awardXpAndCheckLevelUps(gainedXp);
+    }
+
+    if (healed) {
+      this._emitPlayerStatsUpdated();
+    }
+    if (!draftOpened) {
+      this._emitStateChanged();
+    }
+    return true;
+  }
+
+  /**
    * Debug helper: sets player HP to a ratio of maxHp (e.g. 0.2 for low-HP vignette testing, 1.0 for full heal).
    */
   debugSetHpRatio(ratio = 1) {
@@ -1821,6 +1893,9 @@ export class RunState {
       maxEerieLevel: this.maxEerieLevel,
       kills: this.kills,
       enemiesDefeated: this.kills,
+      comboCount: this.comboCount,
+      bestCombo: this.bestCombo,
+      feverActive: this.feverActive,
       bossKills: this.bossKills,
       activeBoss: this.activeBoss ? cloneValue(this.activeBoss) : null,
       activePortal: this.activePortal ? cloneValue(this.activePortal) : null,

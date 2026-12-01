@@ -215,6 +215,11 @@ export class EndScreen {
             <strong class="end-ledger-val" data-testid="end-enemies-defeated">${killsCount}</strong>
           </div>
           <div class="end-ledger-row">
+            <span class="end-ledger-label">BEST KILL STREAK ${recBadge('KILL STREAK')}</span>
+            <span class="end-ledger-dots" aria-hidden="true"></span>
+            <strong class="end-ledger-val" data-testid="end-best-combo">×${state.bestCombo ?? 0}</strong>
+          </div>
+          <div class="end-ledger-row">
             <span class="end-ledger-label">CREDITS EARNED</span>
             <span class="end-ledger-dots" aria-hidden="true"></span>
             <strong class="end-ledger-val" data-testid="end-credits-earned">${state.totalCreditsEarned} cr</strong>

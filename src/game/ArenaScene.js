@@ -1,7 +1,9 @@
 import Phaser from 'phaser';
 import {
   CAMERA_CONFIG,
+  COMBO_CONFIG,
   DASH_FLARE_CONFIG,
+  FLOOR_POWERUPS,
   INTRO_CONFIG,
   MAX_WEAPONS,
   PLAYER_BASE_STATS,
@@ -30,6 +32,7 @@ import {
 import { CutsceneDirector } from './arena/cutsceneDirector.js';
 import { EnemySystem } from './arena/enemySystem.js';
 import { LightingRenderer } from './arena/lightingRenderer.js';
+import { PickupSystem } from './arena/pickupSystem.js';
 import { VfxSystem } from './arena/vfxSystem.js';
 import { WeaponSystem } from './arena/weaponSystem.js';
 import { WorldStreamer } from './arena/worldStreamer.js';
@@ -137,7 +140,20 @@ export class ArenaScene extends Phaser.Scene {
     this.activePuddles = [];
     this.activeAcidPuddles = [];
     this.supplyChests = [];
+    this.activePickups = [];
     this.chestSpawnTimerSec = CHEST_FIRST_SPAWN_SEC;
+    this.comboCount = 0;
+    this.bestCombo = 0;
+    this.comboDecayMs = 0;
+    this.feverTimerMs = 0;
+    this._nextFeverMilestone = COMBO_CONFIG.feverThreshold;
+    this._multiKillCount = 0;
+    this._multiKillWindowMs = 0;
+    this._hitStopMs = 0;
+    this._hitStopCooldownMs = 0;
+    this._pickupPitchStep = 0;
+    this._pickupPitchResetMs = 0;
+    this._feverSparkAccumMs = 0;
     this.timeLoopCount = 0;
     this._sixAmWarnedCycle = -1;
     this.timeAnomalyActive = false;
@@ -188,6 +204,7 @@ export class ArenaScene extends Phaser.Scene {
     this.vfxSystem = new VfxSystem(this);
     this.weaponSystem = new WeaponSystem(this);
     this.enemySystem = new EnemySystem(this);
+    this.pickupSystem = new PickupSystem(this);
   }
 
   init(data = {}) {
@@ -510,7 +527,7 @@ export class ArenaScene extends Phaser.Scene {
     });
     bind(EVENTS.UI_SFX, (payload) => {
       this.unlockAudio();
-      this.sfx.playUi(payload?.kind);
+      this.sfx.playUi(payload?.kind, payload);
     });
     bind(EVENTS.DASH_FLARE_REQUESTED, () => this.triggerDashFlare());
     bind(EVENTS.VIRTUAL_INPUT, (payload) => this.setVirtualInput(payload));
@@ -560,6 +577,19 @@ export class ArenaScene extends Phaser.Scene {
       chest.ring?.destroy?.();
     }
     this.supplyChests = [];
+    this.pickupSystem?.clearPickups?.();
+    this.comboCount = 0;
+    this.bestCombo = 0;
+    this.comboDecayMs = 0;
+    this.feverTimerMs = 0;
+    this._nextFeverMilestone = COMBO_CONFIG.feverThreshold;
+    this._multiKillCount = 0;
+    this._multiKillWindowMs = 0;
+    this._hitStopMs = 0;
+    this._hitStopCooldownMs = 0;
+    this._pickupPitchStep = 0;
+    this._pickupPitchResetMs = 0;
+    this._feverSparkAccumMs = 0;
     this.activeArcCues = [];
     this.activeBeamCues = [];
     this.activeRingCues = [];
@@ -975,6 +1005,39 @@ export class ArenaScene extends Phaser.Scene {
     this.physics.world.resume();
     this.sfx.setAmbientActive(true);
     this.bgm.setMode(this.activeBoss?.active && !this.activeBoss.isDead ? 'boss' : 'combat');
+
+    // Protective level-up golden shockwave pushes nearby enemies safely out of contact range
+    if (this.player) {
+      const px = this.player.x;
+      const py = this.player.y;
+      const shockR = 155;
+      this.invulnTimerMs = Math.max(this.invulnTimerMs || 0, 480);
+      this.sfx.playLevelUpBurst?.();
+      this._addLightFlash(px, py, 200, 340);
+      this._spawnSparks(px, py, 0xfacc15, 10);
+      this.activeRingCues.push({
+        x: px,
+        y: py,
+        radius: 18,
+        maxGrow: shockR - 18,
+        color: 0xfacc15,
+        lineWidth: 5,
+        ttlMs: 320,
+        maxTtlMs: 320,
+      });
+      for (const enemy of this._getLivingEnemies()) {
+        const dx = enemy.x - px;
+        const dy = enemy.y - py;
+        const dist = Math.hypot(dx, dy);
+        if (dist > shockR + (enemy.radius || 0)) continue;
+        const len = dist || 1;
+        const push = 310 * (enemy.knockbackResist ?? 1);
+        enemy.knockbackVx = (dx / len) * push;
+        enemy.knockbackVy = (dy / len) * push;
+        enemy.knockbackTimerMs = 200;
+        enemy.setVelocity?.(enemy.knockbackVx, enemy.knockbackVy);
+      }
+    }
   }
 
   _handlePauseState() {
@@ -1173,6 +1236,151 @@ export class ArenaScene extends Phaser.Scene {
     return this.weaponSystem.triggerDashFlare();
   }
 
+  /**
+   * Rolls Critical Hit bonus damage on player weapon impacts.
+   */
+  rollCritDamage(baseDmg) {
+    const chance =
+      COMBO_CONFIG.baseCritChance +
+      (this.feverTimerMs > 0 ? COMBO_CONFIG.feverCritBonus : 0);
+    if (Math.random() < chance) {
+      return {
+        damage: Math.max(1, Math.round(baseDmg * COMBO_CONFIG.critMultiplier)),
+        isCrit: true,
+      };
+    }
+    return {
+      damage: Math.max(1, Math.round(baseDmg)),
+      isCrit: false,
+    };
+  }
+
+  /**
+   * Triggers a brief throttled micro-freeze frame on crits & heavy/boss kills for visceral impact.
+   */
+  triggerHitStop(ms = 26) {
+    if (!this.combatActive || this.timeAnomalyActive) return false;
+    if ((this._hitStopCooldownMs || 0) > 0) return false;
+    const clamped = Math.min(42, Math.max(12, Number(ms) || 26));
+    this._hitStopMs = Math.max(this._hitStopMs || 0, clamped);
+    this._hitStopCooldownMs = 140;
+    return true;
+  }
+
+  _emitComboUpdate() {
+    this.bus?.emit(EVENTS.COMBO_UPDATED, {
+      comboCount: this.comboCount,
+      bestCombo: this.bestCombo,
+      decayMs: this.comboDecayMs,
+      maxDecayMs: COMBO_CONFIG.decayMs,
+      feverActive: this.feverTimerMs > 0,
+      feverTimerMs: this.feverTimerMs,
+      feverDurationMs: COMBO_CONFIG.feverDurationMs,
+    });
+  }
+
+  /**
+   * Registers an enemy or boss defeat toward Kill Streak Combo, multi-kill callouts, and Fever Overdrive.
+   */
+  registerCombatKill(x, y, isBoss = false) {
+    this.comboCount += isBoss ? 5 : 1;
+    this.bestCombo = Math.max(this.bestCombo, this.comboCount);
+    this.comboDecayMs = COMBO_CONFIG.decayMs;
+
+    this._multiKillWindowMs = 600;
+    this._multiKillCount += 1;
+    if (this._multiKillCount === 3) {
+      this._spawnFloatingText(x, y - 30, 'TRIPLE!', '#38bdf8', {
+        fontSize: 15,
+        scalePop: 1.4,
+        ttlMs: 650,
+      });
+    } else if (this._multiKillCount === 5) {
+      this._spawnFloatingText(x, y - 34, 'CLEANUP SPREE!', '#f97316', {
+        fontSize: 16,
+        scalePop: 1.5,
+        ttlMs: 750,
+      });
+    } else if (this._multiKillCount === 8) {
+      this._spawnFloatingText(x, y - 36, 'MEGA MARKDOWN!', '#facc15', {
+        fontSize: 18,
+        scalePop: 1.6,
+        ttlMs: 820,
+      });
+    }
+
+    if (this.comboCount >= this._nextFeverMilestone) {
+      while (this._nextFeverMilestone <= this.comboCount) {
+        this._nextFeverMilestone += COMBO_CONFIG.feverStep;
+      }
+      this.triggerFeverOverdrive(COMBO_CONFIG.feverDurationMs);
+    } else {
+      this._emitComboUpdate();
+    }
+  }
+
+  /**
+   * Ignites 8s Hyper Markdown Fever overdrive: boosts speed, fire rate & crits and vacuums map pickups.
+   */
+  triggerFeverOverdrive(durationMs = COMBO_CONFIG.feverDurationMs) {
+    this.feverTimerMs = Math.max(this.feverTimerMs || 0, durationMs);
+    if (this.player) {
+      const px = this.player.x;
+      const py = this.player.y;
+      this.activeRingCues.push({
+        x: px,
+        y: py,
+        radius: 22,
+        maxGrow: 185,
+        color: 0xfacc15,
+        lineWidth: 6,
+        ttlMs: 380,
+        maxTtlMs: 380,
+      });
+      this._addLightFlash(px, py, 240, 420);
+      this._spawnFlare(px, py, 0xfacc15, 96);
+      this._spawnSparks(px, py, 0xf97316, 16);
+      this._spawnFloatingText(px, py - 38, 'HYPER MARKDOWN FEVER!', '#facc15', {
+        fontSize: 19,
+        scalePop: 1.55,
+        ttlMs: 920,
+      });
+    }
+    this.cameras?.main?.flash?.(150, 250, 204, 21, false);
+    this.cameras?.main?.shake?.(140, 0.004);
+    this.sfx.playFeverStart?.();
+    this.pickupSystem?.triggerMagnetVacuum?.();
+    this.bus?.emit(EVENTS.FEVER_TRIGGERED, {
+      durationMs: this.feverTimerMs,
+      comboCount: this.comboCount,
+    });
+    this._emitComboUpdate();
+    return true;
+  }
+
+  debugTriggerFever() {
+    if (!this.combatActive) return false;
+    this.comboCount = Math.max(this.comboCount, COMBO_CONFIG.feverThreshold);
+    this.bestCombo = Math.max(this.bestCombo, this.comboCount);
+    this.comboDecayMs = COMBO_CONFIG.decayMs;
+    this._nextFeverMilestone =
+      Math.floor(this.comboCount / COMBO_CONFIG.feverStep + 1) * COMBO_CONFIG.feverStep;
+    return this.triggerFeverOverdrive(COMBO_CONFIG.feverDurationMs);
+  }
+
+  debugSpawnPowerup(kind = 'magnet') {
+    if (!this.combatActive || !this.player) return null;
+    const valid = FLOOR_POWERUPS[kind] ? kind : 'magnet';
+    const px = this.player.x + Math.cos(this.aimAngle) * 78;
+    const py = this.player.y + Math.sin(this.aimAngle) * 78;
+    return this.pickupSystem?.spawnPickup?.(
+      valid,
+      px,
+      py,
+      FLOOR_POWERUPS[valid]?.healAmount || 0
+    );
+  }
+
   // --- Main Update Loop ---
 
   update(_time, delta) {
@@ -1209,6 +1417,17 @@ export class ArenaScene extends Phaser.Scene {
     const realDeltaMs = clampedDeltaMs;
     if (this._postIntroSpaceGuardMs > 0) {
       this._postIntroSpaceGuardMs = Math.max(0, this._postIntroSpaceGuardMs - realDeltaMs);
+    }
+    if (this._hitStopCooldownMs > 0) {
+      this._hitStopCooldownMs = Math.max(0, this._hitStopCooldownMs - realDeltaMs);
+    }
+    if (this._hitStopMs > 0 && !this.timeAnomalyActive) {
+      this._hitStopMs = Math.max(0, this._hitStopMs - realDeltaMs);
+      this._updateLightFlashes(realDeltaMs * 0.25);
+      this._updateVisualCues(realDeltaMs * 0.25);
+      this._renderDarknessOverlay();
+      this._renderEnemyEyeGlows();
+      return;
     }
     if (this.timeAnomalyActive) {
       this._updateTimeAnomalySequence(realDeltaMs);
@@ -1284,6 +1503,41 @@ export class ArenaScene extends Phaser.Scene {
     this._updateEnemyProjectiles(deltaMs);
     this._updateEnemies(deltaMs);
     this._updateActiveBoss(deltaMs);
+    this.pickupSystem?.updatePickups?.(deltaMs);
+
+    if (this._pickupPitchResetMs > 0) {
+      this._pickupPitchResetMs = Math.max(0, this._pickupPitchResetMs - deltaMs);
+      if (this._pickupPitchResetMs === 0) {
+        this._pickupPitchStep = 0;
+      }
+    }
+
+    if (this._multiKillWindowMs > 0) {
+      this._multiKillWindowMs = Math.max(0, this._multiKillWindowMs - deltaMs);
+      if (this._multiKillWindowMs === 0) {
+        this._multiKillCount = 0;
+      }
+    }
+
+    if (this.feverTimerMs > 0) {
+      this.feverTimerMs = Math.max(0, this.feverTimerMs - deltaMs);
+      this._feverSparkAccumMs += deltaMs;
+      if (this._feverSparkAccumMs >= 95 && this.player) {
+        this._feverSparkAccumMs %= 95;
+        this._spawnSparks(this.player.x, this.player.y, 0xfacc15, 2);
+      }
+      if (this.feverTimerMs === 0) {
+        this._emitComboUpdate();
+      }
+    }
+
+    if (this.comboCount > 0) {
+      this.comboDecayMs = Math.max(0, this.comboDecayMs - deltaMs);
+      if (this.comboDecayMs === 0) {
+        this.comboCount = 0;
+        this._emitComboUpdate();
+      }
+    }
 
     if (this.timeAnomalyActive && scale < 0.98) {
       const scaleBodyVel = (obj) => {
@@ -1466,9 +1720,10 @@ export class ArenaScene extends Phaser.Scene {
 
     const floorSpeedMult = STORE_FLOORS[this.floorId]?.speedMult || 1;
     const chillMult = this.playerChillMs > 0 ? 0.68 : 1;
+    const feverSpeedMult = this.feverTimerMs > 0 ? COMBO_CONFIG.feverMoveSpeedMult : 1;
 
     if (this.dashActiveMs > 0) {
-      const dashSpeed = DASH_FLARE_CONFIG.dashSpeed * floorSpeedMult;
+      const dashSpeed = DASH_FLARE_CONFIG.dashSpeed * floorSpeedMult * feverSpeedMult;
       this.player.setVelocity(this.dashDirX * dashSpeed, this.dashDirY * dashSpeed);
       this.facingAngle = Math.atan2(this.dashDirY, this.dashDirX);
       this.player.setRotation(this.facingAngle);
@@ -1480,7 +1735,7 @@ export class ArenaScene extends Phaser.Scene {
       const nx = vx / len;
       const ny = vy / len;
       const mag = Math.min(1, len);
-      const speed = this.playerStats.moveSpeed * floorSpeedMult * chillMult * mag;
+      const speed = this.playerStats.moveSpeed * floorSpeedMult * chillMult * feverSpeedMult * mag;
       this.player.setVelocity(nx * speed, ny * speed);
       this.facingAngle = Math.atan2(ny, nx);
       this.player.setRotation(this.facingAngle);
@@ -1585,7 +1840,7 @@ export class ArenaScene extends Phaser.Scene {
   _spawnSmoke(x, y, colorHex, count) { return this.vfxSystem.spawnSmoke(x, y, colorHex, count); }
   _spawnFlare(x, y, colorHex, targetSize = 44) { return this.vfxSystem.spawnFlare(x, y, colorHex, targetSize); }
   _spawnFloorSplat(x, y, kind) { return this.vfxSystem.spawnFloorSplat(x, y, kind); }
-  _spawnFloatingText(x, y, label, color) { return this.vfxSystem.spawnFloatingText(x, y, label, color); }
+  _spawnFloatingText(x, y, label, color, opts) { return this.vfxSystem.spawnFloatingText(x, y, label, color, opts); }
   _renderBumperIndicator() { return this.vfxSystem.renderBumperIndicator(); }
   _renderPortalVisuals() { return this.vfxSystem.renderPortalVisuals(); }
   _updateVisualCues(deltaMs) { return this.vfxSystem.updateVisualCues(deltaMs); }
@@ -1713,6 +1968,10 @@ export class ArenaScene extends Phaser.Scene {
       activePuddlesCount: this.activePuddles.length,
       activeAcidPuddlesCount: this.activeAcidPuddles.length,
       supplyChestsCount: this.supplyChests.filter((c) => c.active).length,
+      activePickupsCount: this.activePickups.filter((p) => p.active).length,
+      comboCount: this.comboCount,
+      bestCombo: this.bestCombo,
+      feverActive: this.feverTimerMs > 0,
       eerieLevel: this.eerieLevel,
       timeLoopCount: this.timeLoopCount,
       timeAnomalyActive: this.timeAnomalyActive,

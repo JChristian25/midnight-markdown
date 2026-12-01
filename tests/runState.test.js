@@ -733,4 +733,55 @@ describe('RunState continuous survival & Slot Draft state machine', () => {
       }
     }
   });
+
+  it('tracks Kill Streak combo/Fever state via COMBO_UPDATED and applies collectPickup rewards safely', () => {
+    const store = new Map();
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+      },
+    };
+
+    try {
+      const { bus, state } = createHarness();
+      startCombatRun(bus, state, 'cart');
+
+      // Baseline ENEMY_DEFEATED stays untouched while collectPickup adds scaled pickups
+      bus.emit(EVENTS.PLAYER_DAMAGED, { damage: 40 });
+      expect(state.getSnapshot().hp).toBe(PLAYER_BASE_STATS.maxHp - 40);
+
+      expect(state.collectPickup({ credits: 10, xp: 15, heal: 25 })).toBe(true);
+      let snap = state.getSnapshot();
+      expect(snap.credits).toBe(STARTING_CREDITS + 10);
+      expect(snap.xp).toBe(15);
+      expect(snap.hp).toBe(PLAYER_BASE_STATS.maxHp - 15);
+
+      // COMBO_UPDATED updates live comboCount, bestCombo, and feverActive without ending run
+      bus.emit(EVENTS.COMBO_UPDATED, { comboCount: 18, bestCombo: 18, feverActive: false });
+      bus.emit(EVENTS.COMBO_UPDATED, { comboCount: 36, bestCombo: 36, feverActive: true });
+      bus.emit(EVENTS.COMBO_UPDATED, { comboCount: 0, bestCombo: 36, feverActive: false });
+      snap = state.getSnapshot();
+      expect(snap.comboCount).toBe(0);
+      expect(snap.bestCombo).toBe(36);
+      expect(snap.feverActive).toBe(false);
+
+      // Ending run records KILL STREAK new record and persists bestCombo across reload
+      bus.emit(EVENTS.PLAYER_DAMAGED, { hp: 0 });
+      const overSnap = state.getSnapshot();
+      expect(overSnap.lastRunNewRecords).toContain('KILL STREAK');
+      expect(overSnap.lifetimeStats.bestCombo).toBe(36);
+      expect(overSnap.shiftHistory[0].bestCombo).toBe(36);
+
+      const reloaded = new RunState(new EventBus());
+      expect(reloaded.getSnapshot().lifetimeStats.bestCombo).toBe(36);
+    } finally {
+      if (prevWindow === undefined) {
+        delete globalThis.window;
+      } else {
+        globalThis.window = prevWindow;
+      }
+    }
+  });
 });

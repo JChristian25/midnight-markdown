@@ -132,6 +132,9 @@ export class DebugSidebar {
             <div class="dbg-btn-grid">
               <button type="button" class="dbg-btn dbg-btn--accent" data-dbg-action="spawn-chest">📦 Supply Chest</button>
               <button type="button" class="dbg-btn dbg-btn--accent" data-dbg-action="spawn-jackpot">👑 Jackpot Chest</button>
+              <button type="button" class="dbg-btn dbg-btn--danger" data-dbg-action="trigger-fever">🔥 Trigger Fever</button>
+              <button type="button" class="dbg-btn dbg-btn--accent" data-dbg-action="spawn-powerup" data-powerup="magnet">🧲 Drop Magnet</button>
+              <button type="button" class="dbg-btn dbg-btn--accent" data-dbg-action="spawn-powerup" data-powerup="frenzy">⚡ Drop Frenzy</button>
               <button type="button" class="dbg-btn dbg-btn--full" data-dbg-action="open-draft">🎰 Open Upgrade Roulette</button>
               <button type="button" class="dbg-btn" data-dbg-action="spawn-behind" data-enemy="expired_can">🥫 Can (Behind)</button>
               <button type="button" class="dbg-btn" data-dbg-action="spawn-behind" data-enemy="spoiled_soda">🥤 Soda (Behind)</button>
@@ -258,6 +261,10 @@ export class DebugSidebar {
       scene?.debugSpawnChest?.(false);
     } else if (action === 'spawn-jackpot') {
       scene?.debugSpawnChest?.(true);
+    } else if (action === 'trigger-fever') {
+      scene?.debugTriggerFever?.();
+    } else if (action === 'spawn-powerup') {
+      scene?.debugSpawnPowerup?.(dataset.powerup || 'magnet');
     } else if (action === 'open-draft') {
       this.runState.triggerDebugDraft('level_up');
     } else if (action === 'spawn-behind') {

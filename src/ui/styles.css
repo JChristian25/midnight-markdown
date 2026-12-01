@@ -2629,9 +2629,33 @@ body {
   box-shadow: 3px 3px 0 var(--ink-shadow);
   color: var(--ink-carbon);
   font-family: var(--font-sans);
-  animation: slotReelDrop 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: mm-reel-lockin 320ms cubic-bezier(0.22, 1.32, 0.36, 1) both;
   animation-delay: var(--reel-delay, 0ms);
   transition: transform 75ms ease, box-shadow 75ms ease, background-color 110ms ease;
+}
+
+.slot-reel-card.is-jackpot,
+.slot-reel-card.is-evolution {
+  position: relative;
+  overflow: hidden;
+}
+
+.slot-reel-card.is-jackpot::after,
+.slot-reel-card.is-evolution::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    rgba(250, 204, 21, 0.16) 45%,
+    rgba(255, 255, 255, 0.24) 50%,
+    rgba(250, 204, 21, 0.14) 55%,
+    transparent 80%
+  );
+  transform: translateX(-120%);
+  animation: mm-jackpot-shimmer 2.4s ease-in-out infinite;
+  pointer-events: none;
 }
 
 .slot-reel-card:hover {
@@ -6893,5 +6917,155 @@ body {
     bottom: 162px;
     right: 8px;
     width: 150px;
+  }
+
+  .hud-combo-meter {
+    left: 10px;
+    top: 102px;
+    min-width: 122px;
+    padding: 5px 8px;
+  }
+}
+
+/* ============================================================
+   PHASE 14: DOPAMINE COMBO STREAK, FEVER AURA & REEL LOCK JUICE
+   ============================================================ */
+
+.hud-fever-aura {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  box-shadow:
+    inset 0 0 64px rgba(250, 204, 21, 0.42),
+    inset 0 0 120px rgba(220, 38, 38, 0.32);
+  transition: opacity 220ms ease;
+}
+
+.hud-fever-aura.is-active {
+  opacity: 1;
+  animation: mm-fever-pulse 0.72s ease-in-out infinite alternate;
+}
+
+.hud-combo-meter {
+  position: absolute;
+  left: 14px;
+  top: 112px;
+  z-index: 4;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 146px;
+  padding: 6px 10px;
+  background: rgba(11, 13, 18, 0.92);
+  border: 1.5px solid rgba(250, 204, 21, 0.48);
+  border-left: 4px solid var(--combo-accent, #fde047);
+  box-shadow: 3px 3px 0 rgba(0, 0, 0, 0.72);
+  clip-path: polygon(0 4%, 99% 0, 97% 100%, 2% 96%);
+}
+
+.hud-combo-meter[hidden],
+.hud-shell.is-intro .hud-combo-meter {
+  display: none !important;
+}
+
+.hud-combo-meter.is-pop {
+  animation: mm-combo-pop 190ms cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+.hud-combo-meter.is-fever {
+  border-color: #facc15;
+  border-left-color: #ef4444;
+  box-shadow:
+    0 0 18px rgba(250, 204, 21, 0.45),
+    3px 3px 0 rgba(0, 0, 0, 0.78);
+}
+
+.hud-combo-icon {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.hud-combo-info {
+  flex: 1;
+  min-width: 92px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hud-combo-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 7px;
+}
+
+.hud-combo-count {
+  font-family: var(--font-display);
+  font-size: 16px;
+  line-height: 1;
+  color: var(--combo-accent, #fde047);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-combo-tier {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #f8fafc;
+}
+
+.hud-combo-track {
+  width: 100%;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.hud-combo-bar {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #ef4444 0%, #facc15 100%);
+  transition: width 80ms linear;
+}
+
+@keyframes mm-combo-pop {
+  0% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+
+@keyframes mm-fever-pulse {
+  from { opacity: 0.72; }
+  to { opacity: 1; }
+}
+
+@keyframes mm-reel-lockin {
+  0% {
+    opacity: 0;
+    transform: translateY(-22px) scale(0.95);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(3px) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mm-jackpot-shimmer {
+  0%, 35% {
+    transform: translateX(-125%);
+  }
+  65%, 100% {
+    transform: translateX(135%);
   }
 }

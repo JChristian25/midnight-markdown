@@ -198,6 +198,56 @@ export const SHOP_PRICES = {
 
 export const MAX_WEAPONS = 4;
 
+export const COMBO_CONFIG = {
+  decayMs: 4200,
+  feverThreshold: 35,
+  feverStep: 35,
+  feverDurationMs: 8000,
+  feverFireRateMult: 0.72,
+  feverMoveSpeedMult: 1.2,
+  feverCritBonus: 0.4,
+  baseCritChance: 0.12,
+  critMultiplier: 1.75,
+  tiers: [
+    { min: 35, label: 'HYPER FEVER!', color: '#facc15' },
+    { min: 25, label: 'MARKDOWN MANIA', color: '#f87171' },
+    { min: 15, label: 'SUPER SAVER', color: '#fb923c' },
+    { min: 5, label: 'HOT STREAK', color: '#fde047' },
+  ],
+};
+
+export const FLOOR_POWERUPS = {
+  magnet: {
+    id: 'magnet',
+    label: 'SUKI MAGNET',
+    color: '#38bdf8',
+    hex: 0x38bdf8,
+    textureKey: 'pickup_magnet',
+  },
+  frenzy: {
+    id: 'frenzy',
+    label: 'FEVER CORE',
+    color: '#f97316',
+    hex: 0xf97316,
+    textureKey: 'pickup_frenzy',
+  },
+  medkit: {
+    id: 'medkit',
+    label: 'FIRST AID KIT',
+    healAmount: 30,
+    color: '#4ade80',
+    hex: 0x4ade80,
+    textureKey: 'pickup_medkit',
+  },
+  battery: {
+    id: 'battery',
+    label: 'TURBO CELL',
+    color: '#facc15',
+    hex: 0xfacc15,
+    textureKey: 'pickup_battery',
+  },
+};
+
 export const INTRO_CONFIG = {
   arrivalDurationMs: 4200,
   shoppingDurationMs: 2500,

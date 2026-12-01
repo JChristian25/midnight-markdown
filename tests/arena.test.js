@@ -308,6 +308,7 @@ vi.mock('phaser', () => ({
 }));
 
 import {
+  COMBO_CONFIG,
   HUD_ICONS,
   INTRO_CONFIG,
   PORTAL_CONFIG,
@@ -652,13 +653,19 @@ describe('ensureTextures', () => {
     expect(created.get('enemy_wet_slinker')).toEqual({ w: 34, h: 34 });
     expect(created.get('enemy_receipt_wraith')).toEqual({ w: 36, h: 36 });
 
-    // New mini-bosses, portal, and boss projectiles
+    // New mini-bosses, portal, boss projectiles, and Phase 14 magnetic pickups
     expect(created.get('boss_pallet_golem')).toEqual({ w: 128, h: 128 });
     expect(created.get('boss_soda_baron')).toEqual({ w: 128, h: 128 });
     expect(created.get('boss_freezer_king')).toEqual({ w: 128, h: 128 });
     expect(created.get('portal_stairs')).toEqual({ w: 96, h: 96 });
     expect(created.get('boss_fizz_orb')).toEqual({ w: 16, h: 16 });
     expect(created.get('boss_frost_shard')).toEqual({ w: 18, h: 12 });
+    expect(created.get('pickup_xp_gem')).toEqual({ w: 20, h: 20 });
+    expect(created.get('pickup_coin')).toEqual({ w: 20, h: 20 });
+    expect(created.get('pickup_magnet')).toEqual({ w: 28, h: 28 });
+    expect(created.get('pickup_frenzy')).toEqual({ w: 28, h: 28 });
+    expect(created.get('pickup_medkit')).toEqual({ w: 28, h: 28 });
+    expect(created.get('pickup_battery')).toEqual({ w: 28, h: 28 });
 
     // Exists guard skips regeneration
     let makeCalls = 0;
@@ -1139,6 +1146,7 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     const py = scene.player.y;
     scene.debugSpawnEnemy('expired_can', px + 75, py);
     scene.debugSpawnEnemy('frozen_meal', px + 140, py + 25);
+    scene.debugSpawnEnemy('frozen_meal', px - 85, py);
     scene.weaponCooldowns = {
       cart: 0,
       pricing_gun: 0,
@@ -1207,5 +1215,99 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     expect(snap.introActive).toBe(false);
     expect(snap.combatActive).toBe(true);
     expect(snap.flashlightOn).toBe(true);
+  });
+
+  it('triggers Hyper Markdown Fever at 35 kills, vacuums magnetic pickups, supports powerups, hit-stop, and level-up shockwave', () => {
+    const collectPickup = vi.fn();
+    const bus = new EventBus();
+    const runState = { sfxMuted: false, collectPickup };
+    const scene = new ArenaScene({ bus, runState });
+    scene.init({ bus, runState });
+    scene.preload();
+    scene.create();
+
+    const comboEvents = [];
+    const feverEvents = [];
+    const collectedEvents = [];
+    bus.on(EVENTS.COMBO_UPDATED, (e) => comboEvents.push(e));
+    bus.on(EVENTS.FEVER_TRIGGERED, (e) => feverEvents.push(e));
+    bus.on(EVENTS.PICKUP_COLLECTED, (e) => collectedEvents.push(e));
+
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 1515 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+
+    // 1. Kill 35 enemies -> hits Hyper Markdown Fever overdrive
+    for (let i = 0; i < COMBO_CONFIG.feverThreshold; i += 1) {
+      scene.registerCombatKill(scene.player.x + 60, scene.player.y);
+    }
+    expect(feverEvents).toHaveLength(1);
+    expect(scene.getDebugSnapshot().feverActive).toBe(true);
+    expect(scene.getDebugSnapshot().comboCount).toBe(COMBO_CONFIG.feverThreshold);
+
+    // Fever boosts player movement speed during update
+    scene.keys.right.isDown = true;
+    scene.update(0, 16);
+    expect(scene.player.body.velocity.x).toBeCloseTo(
+      scene.playerStats.moveSpeed * COMBO_CONFIG.feverMoveSpeedMult,
+      0
+    );
+    scene.keys.right.isDown = false;
+
+    // 2. Defeating an enemy spawns magnetic drops and magnet vacuum pulls them to the player
+    const coinBefore = scene.activePickups.length;
+    const can = scene.debugSpawnEnemy('expired_can', scene.player.x + 210, scene.player.y);
+    scene._damageEnemy(can, can.hp + 10);
+    expect(scene.activePickups.length).toBeGreaterThan(coinBefore);
+
+    scene.pickupSystem.spawnPickup('xp_gem', scene.player.x + 260, scene.player.y, 12);
+    scene.pickupSystem.spawnPickup('coin', scene.player.x + 240, scene.player.y, 8);
+    scene.pickupSystem.spawnPickup('battery', scene.player.x + 12, scene.player.y, 0);
+    scene.dashCooldownMs = 3000;
+    scene.pickupSystem.triggerMagnetVacuum();
+
+    for (let i = 0; i < 20; i += 1) {
+      scene.update(0, 50);
+    }
+    expect(collectPickup).toHaveBeenCalled();
+    expect(scene.dashCooldownMs).toBe(0);
+    expect(collectedEvents.some((e) => e.kind === 'battery')).toBe(true);
+
+    // 3. Critical hits & throttled hit-stop decay cleanly
+    const critSpy = vi.spyOn(Math, 'random').mockReturnValue(0.01);
+    try {
+      const roll = scene.rollCritDamage(20);
+      expect(roll.isCrit).toBe(true);
+      expect(roll.damage).toBe(Math.round(20 * COMBO_CONFIG.critMultiplier));
+    } finally {
+      critSpy.mockRestore();
+    }
+
+    expect(scene.triggerHitStop(28)).toBe(true);
+    expect(scene._hitStopMs).toBe(28);
+    scene.update(0, 40);
+    expect(scene._hitStopMs).toBe(0);
+
+    // 4. DRAFT_RESOLVED protective shockwave pushes nearby enemy away and grants grace i-frames
+    const nearMob = scene.debugSpawnEnemy('expired_can', scene.player.x + 55, scene.player.y);
+    bus.emit(EVENTS.DRAFT_OPENED, { source: 'level_up' });
+    scene.invulnTimerMs = 0;
+    bus.emit(EVENTS.DRAFT_RESOLVED, {
+      playerState: {
+        hp: 80,
+        maxHp: 80,
+        moveSpeed: 192,
+        weapons: [{ id: 'cart', tier: 1, rarity: 'common' }],
+      },
+    });
+    expect(scene.invulnTimerMs).toBeGreaterThanOrEqual(480);
+    expect(nearMob.knockbackTimerMs).toBeGreaterThan(0);
+
+    // 5. Combo decays smoothly back to 0 when decayMs elapses without new kills
+    scene.feverTimerMs = 0;
+    scene.comboCount = 12;
+    scene.comboDecayMs = 150;
+    scene.update(0, 100);
+    scene.update(0, 100);
+    expect(comboEvents.at(-1).comboCount).toBe(0);
   });
 });

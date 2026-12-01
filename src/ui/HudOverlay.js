@@ -1,4 +1,5 @@
 import {
+  COMBO_CONFIG,
   DASH_FLARE_CONFIG,
   DRAFT_CONFIG,
   HUD_ICONS,
@@ -191,6 +192,17 @@ export class HudOverlay {
         this._timeLoopCount = Math.max(1, (payload?.loopNumber || 2) - 1);
         this._triggerTimeDistortionOverlay(payload?.loopNumber || 2);
       }),
+      this.bus.on(EVENTS.COMBO_UPDATED, (payload) => {
+        this._updateComboHud(payload);
+      }),
+      this.bus.on(EVENTS.FEVER_TRIGGERED, (payload) => {
+        this._updateComboHud({
+          comboCount: payload?.comboCount ?? 35,
+          feverActive: true,
+          feverTimerMs: payload?.durationMs ?? COMBO_CONFIG.feverDurationMs,
+          feverDurationMs: payload?.durationMs ?? COMBO_CONFIG.feverDurationMs,
+        });
+      }),
       this.bus.on(EVENTS.START_NEW_RUN, () => {
         this._timeLoopCount = 0;
         this._dashCooldownMs = 0;
@@ -198,6 +210,7 @@ export class HudOverlay {
         this._setEerieLevel(0);
         this._clearTimeAnomaly();
         this._syncDashPill();
+        this._resetComboHud();
       }),
       this.bus.on(EVENTS.RESET_TO_TITLE, () => {
         this._timeLoopCount = 0;
@@ -206,6 +219,7 @@ export class HudOverlay {
         this._setEerieLevel(0);
         this._clearTimeAnomaly();
         this._syncDashPill();
+        this._resetComboHud();
       }),
     ];
 
@@ -219,6 +233,7 @@ export class HudOverlay {
     this.el.innerHTML = `
       <div class="hud-eerie-veil" data-hud-eerie-veil aria-hidden="true"></div>
       <div class="hud-low-hp-vignette" data-testid="low-hp-vignette" aria-hidden="true"></div>
+      <div class="hud-fever-aura" data-hud-fever-aura aria-hidden="true"></div>
 
       <div class="hud-time-anomaly" data-hud-time-anomaly hidden aria-live="assertive">
         <div class="hud-anomaly-slashes" aria-hidden="true">
@@ -363,6 +378,19 @@ export class HudOverlay {
 
       <div class="hud-toast-stack" data-hud-toasts aria-live="polite"></div>
 
+      <div class="hud-combo-meter" data-testid="hud-combo-meter" hidden>
+        <img class="hud-combo-icon" src="${HUD_ICONS.combo}" alt="" aria-hidden="true" />
+        <div class="hud-combo-info">
+          <div class="hud-combo-top">
+            <strong class="hud-combo-count" data-hud-combo-count>×0</strong>
+            <span class="hud-combo-tier" data-hud-combo-tier>STREAK</span>
+          </div>
+          <div class="hud-combo-track">
+            <div class="hud-combo-bar" data-hud-combo-bar></div>
+          </div>
+        </div>
+      </div>
+
       <button
         type="button"
         class="hud-dash-pill is-ready"
@@ -455,6 +483,11 @@ export class HudOverlay {
 
     this._eerieVeil = this.el.querySelector('[data-hud-eerie-veil]');
     this._lowHpVignette = this.el.querySelector('[data-testid="low-hp-vignette"]');
+    this._feverAuraEl = this.el.querySelector('[data-hud-fever-aura]');
+    this._comboMeterEl = this.el.querySelector('[data-testid="hud-combo-meter"]');
+    this._comboCountEl = this.el.querySelector('[data-hud-combo-count]');
+    this._comboTierEl = this.el.querySelector('[data-hud-combo-tier]');
+    this._comboBarEl = this.el.querySelector('[data-hud-combo-bar]');
     this._anomalyEl = this.el.querySelector('[data-hud-time-anomaly]');
     this._anomalySpineEl = this.el.querySelector('[data-hud-anomaly-spine-text]');
     this._anomalyKickerEl = this.el.querySelector('[data-hud-anomaly-kicker]');
@@ -726,6 +759,7 @@ export class HudOverlay {
       state.phase === 'paused';
     if (!isIntro && !isActiveOverlay) {
       this._resetVignette();
+      this._resetComboHud();
       if (this._dashPill) {
         this._dashPill.hidden = true;
       }
@@ -761,9 +795,12 @@ export class HudOverlay {
 
     if (isIntro) {
       this._resetVignette();
+      this._resetComboHud();
       return;
     }
     this._syncDashPill();
+    this.el.classList.toggle('is-fever', Boolean(state.feverActive));
+    this._feverAuraEl?.classList.toggle('is-active', Boolean(state.feverActive));
 
     const floorDef = STORE_FLOORS[state.floorId] || STORE_FLOORS.main_market;
     this._badgeEl.style.setProperty('--floor-accent', floorDef.accent);
@@ -882,6 +919,58 @@ export class HudOverlay {
     if (!this._lowHpVignette) return;
     this._lowHpVignette.classList.remove('is-active', 'is-critical');
     this._lowHpVignette.style.removeProperty('--low-hp-strength');
+  }
+
+  _resetComboHud() {
+    this.el.classList.remove('is-fever');
+    this._feverAuraEl?.classList.remove('is-active');
+    if (this._comboMeterEl) {
+      this._comboMeterEl.hidden = true;
+      this._comboMeterEl.classList.remove('is-fever', 'is-pop');
+    }
+  }
+
+  _updateComboHud(payload = {}) {
+    if (!this._comboMeterEl) return;
+    const count = Math.max(0, Math.floor(Number(payload.comboCount) || 0));
+    const feverActive = Boolean(payload.feverActive);
+
+    this.el.classList.toggle('is-fever', feverActive);
+    this._feverAuraEl?.classList.toggle('is-active', feverActive);
+
+    if (count < 2 && !feverActive) {
+      this._comboMeterEl.hidden = true;
+      this._comboMeterEl.classList.remove('is-fever', 'is-pop');
+      return;
+    }
+
+    const tierObj =
+      (COMBO_CONFIG.tiers || []).find((t) => count >= t.min) ||
+      { label: feverActive ? 'HYPER FEVER!' : 'STREAK', color: '#fde047' };
+    const tierLabel = feverActive ? 'HYPER FEVER!' : tierObj.label;
+
+    this._comboMeterEl.hidden = false;
+    this._comboMeterEl.classList.toggle('is-fever', feverActive);
+    this._comboMeterEl.style.setProperty('--combo-accent', tierObj.color);
+
+    const prevText = this._comboCountEl?.textContent;
+    const nextText = `×${count}`;
+    if (this._comboCountEl && prevText !== nextText) {
+      this._comboCountEl.textContent = nextText;
+      this._comboMeterEl.classList.remove('is-pop');
+      void this._comboMeterEl.offsetWidth;
+      this._comboMeterEl.classList.add('is-pop');
+    }
+    if (this._comboTierEl) {
+      this._comboTierEl.textContent = tierLabel;
+    }
+
+    const pct = feverActive
+      ? Math.max(0, Math.min(100, ((payload.feverTimerMs || 0) / Math.max(1, payload.feverDurationMs || COMBO_CONFIG.feverDurationMs)) * 100))
+      : Math.max(0, Math.min(100, ((payload.decayMs || 0) / Math.max(1, payload.maxDecayMs || COMBO_CONFIG.decayMs)) * 100));
+    if (this._comboBarEl) {
+      this._comboBarEl.style.width = `${pct.toFixed(1)}%`;
+    }
   }
 
   _setEerieLevel(level = 0) {

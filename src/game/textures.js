@@ -884,4 +884,83 @@ export function ensureTextures(scene) {
       g.fillCircle(23, 20, 6);
     });
   }
+
+  // Phase 14 Magnetic Pickups & Floor Powerup Orbs
+  makeTexture(scene, 'pickup_xp_gem', 20, 20, (g) => {
+    g.fillStyle(0x06b6d4, 0.32);
+    g.fillCircle(10, 10, 9);
+    g.fillStyle(0x22d3ee, 1);
+    g.fillTriangle(10, 2, 17, 10, 10, 18);
+    g.fillStyle(0x67e8f9, 1);
+    g.fillTriangle(10, 2, 3, 10, 10, 18);
+    g.fillStyle(0xecfeff, 0.95);
+    g.fillTriangle(10, 5, 13, 10, 7, 10);
+  });
+
+  makeTexture(scene, 'pickup_coin', 20, 20, (g) => {
+    g.fillStyle(0xd97706, 0.35);
+    g.fillCircle(10, 10, 9);
+    g.fillStyle(0xfacc15, 1);
+    g.fillCircle(10, 10, 7);
+    g.lineStyle(1.6, 0x92400e, 0.95);
+    g.strokeCircle(10, 10, 7);
+    g.fillStyle(0xfef9c3, 1);
+    g.fillRect(9, 6, 2, 8);
+    g.fillRect(7.5, 8.5, 5, 1.5);
+  });
+
+  makeTexture(scene, 'pickup_magnet', 28, 28, (g) => {
+    g.fillStyle(0x0284c7, 0.28);
+    g.fillCircle(14, 14, 13);
+    g.fillStyle(0x0f172a, 0.92);
+    g.fillCircle(14, 14, 11);
+    g.lineStyle(2, 0x38bdf8, 0.95);
+    g.strokeCircle(14, 14, 11);
+    // U-magnet poles
+    g.fillStyle(0xef4444, 1);
+    g.fillRoundedRect(7, 7, 14, 11, 5);
+    g.fillStyle(0x0f172a, 1);
+    g.fillRoundedRect(10.5, 7, 7, 7.5, 3);
+    g.fillStyle(0xe2e8f0, 1);
+    g.fillRect(7, 7, 3.5, 4);
+    g.fillRect(17.5, 7, 3.5, 4);
+  });
+
+  makeTexture(scene, 'pickup_frenzy', 28, 28, (g) => {
+    g.fillStyle(0xea580c, 0.32);
+    g.fillCircle(14, 14, 13);
+    g.fillStyle(0x18181b, 0.92);
+    g.fillCircle(14, 14, 11);
+    g.lineStyle(2, 0xf97316, 0.95);
+    g.strokeCircle(14, 14, 11);
+    g.fillStyle(0xfacc15, 1);
+    g.fillTriangle(14, 4, 21, 15, 7, 15);
+    g.fillTriangle(14, 24, 20, 13, 8, 13);
+    g.fillStyle(0xfef9c3, 1);
+    g.fillCircle(14, 14, 3);
+  });
+
+  makeTexture(scene, 'pickup_medkit', 28, 28, (g) => {
+    g.fillStyle(0x16a34a, 0.28);
+    g.fillCircle(14, 14, 13);
+    g.fillStyle(0xf8fafc, 1);
+    g.fillRoundedRect(5, 6, 18, 16, 4);
+    g.lineStyle(2, 0x15803d, 0.95);
+    g.strokeRoundedRect(5, 6, 18, 16, 4);
+    g.fillStyle(0x16a34a, 1);
+    g.fillRect(12.2, 9, 3.6, 10);
+    g.fillRect(9, 12.2, 10, 3.6);
+  });
+
+  makeTexture(scene, 'pickup_battery', 28, 28, (g) => {
+    g.fillStyle(0xfacc15, 0.28);
+    g.fillCircle(14, 14, 13);
+    g.fillStyle(0x0f172a, 0.92);
+    g.fillCircle(14, 14, 11);
+    g.lineStyle(2, 0xfde047, 0.95);
+    g.strokeCircle(14, 14, 11);
+    g.fillStyle(0xfacc15, 1);
+    g.fillTriangle(15, 5, 9, 15, 14, 15);
+    g.fillTriangle(13, 23, 19, 13, 14, 13);
+  });
 }

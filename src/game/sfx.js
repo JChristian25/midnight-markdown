@@ -890,9 +890,13 @@ export class SfxManager {
     }
   }
 
-  playUi(kind = 'click') {
+  playUi(kind = 'click', payload = null) {
     if (kind === 'clock_in') {
       this.playClockIn();
+      return;
+    }
+    if (kind === 'reel_lock') {
+      this.playSlotReelLock(payload?.idx ?? 0);
       return;
     }
     const key = UI_KEY_MAP[kind] || 'ui_click';
@@ -901,6 +905,189 @@ export class SfxManager {
       pan: 0,
       rate: 1.0,
     });
+  }
+
+  /**
+   * Escalating pentatonic chime for magnetic gem & coin pickups.
+   */
+  playPickupChime(step = 0) {
+    const synth = this._prepareSynth();
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const pentatonic = [
+        523.25, 587.33, 659.25, 783.99, 880.0, 1046.5,
+        1174.66, 1318.5, 1567.98, 1760.0, 2093.0, 2349.32,
+      ];
+      const idx = Math.max(0, Math.min(pentatonic.length - 1, Math.floor(Number(step) || 0)));
+      const freq = pentatonic[idx];
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.06, now + 0.08);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.16, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    } catch {
+      // Ignore Web Audio errors under headless environments
+    }
+  }
+
+  /**
+   * Snappy high-impact metallic/bell crack on Critical Hits.
+   */
+  playCritHit(x = DEFAULT_LISTENER_X, listenerX = DEFAULT_LISTENER_X) {
+    const synth = this._prepareSynth(x, listenerX);
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const osc = ctx.createOscillator();
+      const sub = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      sub.type = 'triangle';
+      osc.frequency.setValueAtTime(1420, now);
+      osc.frequency.exponentialRampToValueAtTime(240, now + 0.11);
+      sub.frequency.setValueAtTime(1760, now);
+      sub.frequency.exponentialRampToValueAtTime(880, now + 0.09);
+      g.gain.setValueAtTime(0.24, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+      osc.connect(g);
+      sub.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      sub.start(now);
+      osc.stop(now + 0.13);
+      sub.stop(now + 0.11);
+    } catch {
+      // Ignore
+    }
+  }
+
+  /**
+   * Ascending overdrive chord surge when entering Hyper Markdown Fever.
+   */
+  playFeverStart() {
+    const synth = this._prepareSynth();
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const notes = [440, 554.37, 659.25, 880, 1108.73, 1318.5];
+      notes.forEach((freq, i) => {
+        const t = now + i * 0.045;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = i % 2 === 0 ? 'sawtooth' : 'triangle';
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'lowpass';
+        filt.frequency.setValueAtTime(2600, t);
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.2, t + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.34);
+        osc.connect(filt);
+        filt.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.36);
+      });
+    } catch {
+      // Ignore
+    }
+  }
+
+  /**
+   * Sweeping magnetic vacuum pulse when collecting a Suki Magnet orb.
+   */
+  playMagnetPulse() {
+    const synth = this._prepareSynth();
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(260, now);
+      osc.frequency.exponentialRampToValueAtTime(1240, now + 0.28);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.24, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.34);
+    } catch {
+      // Ignore
+    }
+  }
+
+  /**
+   * Warm golden burst chord when resuming combat after drafting a level-up upgrade.
+   */
+  playLevelUpBurst() {
+    const synth = this._prepareSynth();
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      for (const [offset, freq] of [
+        [0, 523.25],
+        [0.04, 659.25],
+        [0.08, 783.99],
+        [0.12, 1046.5],
+      ]) {
+        const t = now + offset;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.18, t + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.3);
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  /**
+   * Mechanical slot-reel thunk + crisp lock-in chime for Checkout Roulette reels [0..2].
+   */
+  playSlotReelLock(idx = 0) {
+    const synth = this._prepareSynth();
+    if (!synth) return;
+    const { ctx, dest, now } = synth;
+
+    try {
+      const pitchList = [587.33, 739.99, 987.77];
+      const freq = pitchList[Math.max(0, Math.min(2, Math.floor(Number(idx) || 0)))];
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.15, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(now + 0.13);
+    } catch {
+      // Ignore
+    }
   }
 
   /**

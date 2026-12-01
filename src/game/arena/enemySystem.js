@@ -666,9 +666,10 @@ export class EnemySystem {
     if (proj.hitTargets?.has(boss)) return;
     proj.hitTargets?.add(boss);
 
-    const dmg = proj.damage || 12;
-    s._spawnSparks(proj.x, proj.y, 0xfef08a, 4);
-    this.damageBoss(boss, dmg);
+    const rawDmg = proj.damage || 12;
+    const hitRoll = s.rollCritDamage ? s.rollCritDamage(rawDmg) : { damage: rawDmg, isCrit: false };
+    s._spawnSparks(proj.x, proj.y, hitRoll.isCrit ? 0xfacc15 : 0xfef08a, hitRoll.isCrit ? 7 : 4);
+    this.damageBoss(boss, hitRoll.damage, { isCrit: hitRoll.isCrit });
     if ((proj.pierceRemaining || 0) > 0) {
       proj.pierceRemaining -= 1;
       return;
@@ -676,13 +677,30 @@ export class EnemySystem {
     proj.destroy();
   }
 
-  damageBoss(boss, amount) {
+  damageBoss(boss, amount, { isCrit = false } = {}) {
     const s = this.scene;
     if (!boss?.active || boss.isDead) return false;
     const dmg = Math.max(1, Math.round(amount));
     boss.hp = Math.max(0, boss.hp - dmg);
     boss.hitFlashTimerMs = 85;
-    applyFillFlash(boss, 0xffffff);
+    applyFillFlash(boss, isCrit ? 0xfacc15 : 0xffffff);
+
+    if (isCrit) {
+      s.sfx.playCritHit?.(boss.x, s.player?.x);
+      s._spawnSparks(boss.x, boss.y, 0xfacc15, 7);
+      s._spawnFloatingText(boss.x, boss.y - 26, `${dmg}!`, '#facc15', {
+        fontSize: 18,
+        scalePop: 1.5,
+        ttlMs: 640,
+      });
+      s.triggerHitStop?.(26);
+    } else if ((s.floatingTexts?.length || 0) < 28 && boss.hp > 0) {
+      s._spawnFloatingText(boss.x, boss.y - 22, `${dmg}`, '#f8fafc', {
+        fontSize: 12,
+        scalePop: 1.15,
+        ttlMs: 360,
+      });
+    }
 
     if (boss.hp > 0) {
       s.sfx.playEnemyHit('frozen_meal', boss.x, s.player?.x);
@@ -702,9 +720,16 @@ export class EnemySystem {
     s._spawnSparks(x, y, 0xfacc15, 14);
     s._spawnFlare(x, y, 0xfacc15, 86);
     s._addLightFlash(x, y, 140, 260);
-    s._spawnFloatingText(x, y - 24, `BOSS DOWN! +$${credits}`, '#facc15');
+    s._spawnFloatingText(x, y - 24, `BOSS DOWN! +$${credits}`, '#facc15', {
+      fontSize: 16,
+      scalePop: 1.45,
+      ttlMs: 780,
+    });
     s.sfx.playWaveClear();
     s.cameras?.main?.shake?.(180, 0.0055);
+    s.registerCombatKill?.(x, y, true);
+    s.pickupSystem?.spawnEnemyDrops?.(x, y, bossId, true);
+    s.triggerHitStop?.(38);
 
     boss.destroy();
     s.activeBoss = null;
@@ -759,13 +784,30 @@ export class EnemySystem {
     s._applyPlayerDamage(enemy.damage);
   }
 
-  damageEnemy(enemy, amount, { skipHitSfx = false } = {}) {
+  damageEnemy(enemy, amount, { skipHitSfx = false, isCrit = false } = {}) {
     const s = this.scene;
     if (!enemy?.active || enemy.isDead) return false;
     const dmg = Math.max(1, Math.round(amount));
     enemy.hp -= dmg;
     enemy.hitFlashTimerMs = 85;
-    applyFillFlash(enemy, 0xffffff);
+    applyFillFlash(enemy, isCrit ? 0xfacc15 : 0xffffff);
+
+    if (isCrit) {
+      s.sfx.playCritHit?.(enemy.x, s.player?.x);
+      s._spawnSparks(enemy.x, enemy.y, 0xfacc15, 6);
+      s._spawnFloatingText(enemy.x, enemy.y - 18, `${dmg}!`, '#facc15', {
+        fontSize: 18,
+        scalePop: 1.5,
+        ttlMs: 620,
+      });
+      s.triggerHitStop?.(26);
+    } else if (enemy.hp > 0 && (s.floatingTexts?.length || 0) < 28) {
+      s._spawnFloatingText(enemy.x, enemy.y - 14, `${dmg}`, '#f8fafc', {
+        fontSize: 12,
+        scalePop: 1.15,
+        ttlMs: 360,
+      });
+    }
 
     if (enemy.hp > 0) {
       if (!skipHitSfx) {
@@ -797,8 +839,17 @@ export class EnemySystem {
     s._spawnSmoke(x, y, popColor, enemyType === 'frozen_meal' || enemyType === 'pallet_hauler' ? 4 : 2);
     s._spawnSparks(x, y, popColor, 7);
     s._spawnFlare(x, y, popColor, enemyType === 'frozen_meal' || enemyType === 'pallet_hauler' ? 54 : 38);
-    s._spawnFloatingText(x, y - 12, `+$${credits}`, '#facc15');
+    s._spawnFloatingText(x, y - 12, `+$${credits}`, '#facc15', {
+      fontSize: 13,
+      scalePop: 1.25,
+      ttlMs: 520,
+    });
     s.sfx.playEnemyDefeat(enemyType, x, s.player?.x);
+    if (isCrit || enemyType === 'frozen_meal' || enemyType === 'pallet_hauler') {
+      s.triggerHitStop?.(22);
+    }
+    s.registerCombatKill?.(x, y, false);
+    s.pickupSystem?.spawnEnemyDrops?.(x, y, enemyType, false);
 
     // Deli Fryer Imp explodes into an amber grease ring on defeat
     if (enemyType === 'grease_fiend') {
