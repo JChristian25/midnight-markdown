@@ -1,121 +1,136 @@
-const SCHEDULER_INTERVAL_MS = 90;
-const LOOKAHEAD_SEC = 0.14;
-const MASTER_VOLUME = 0.24;
+import { AUDIO_DEFAULTS } from '../config/catalog.js';
 
-const MODE_CONFIGS = {
-  menu: { bpm: 112, style: 'muzak', steps: 32 },
-  shopping: { bpm: 112, style: 'muzak', steps: 32 },
-  combat: { bpm: 126, style: 'synthwave', steps: 32 },
-  boss: { bpm: 136, style: 'boss', steps: 32 },
+const MODE_TRACK_KEY = {
+  menu: 'bgm_menu',
+  shopping: 'bgm_menu',
+  combat: 'bgm_combat',
+  boss: 'bgm_boss',
 };
 
-// Warm 1990s supermarket bossa-nova progression: Cmaj7 -> Am7 -> Dm9 -> G13
-const MUZAK_CHORDS = [
-  [261.63, 329.63, 392.0, 493.88], // Cmaj7
-  [220.0, 261.63, 329.63, 392.0], // Am7
-  [293.66, 349.23, 440.0, 523.25], // Dm9
-  [196.0, 293.66, 349.23, 493.88], // G13
-];
-const MUZAK_BASS = [
-  130.81, 0, 0, 196.0, 196.0, 0, 130.81, 0,
-  110.0, 0, 0, 164.81, 164.81, 0, 110.0, 0,
-  146.83, 0, 0, 220.0, 220.0, 0, 146.83, 0,
-  98.0, 0, 0, 146.83, 146.83, 0, 123.47, 0,
-];
-const MUZAK_CHORD_STEPS = new Set([0, 3, 6, 10, 12, 16, 19, 22, 26, 28]);
-const MUZAK_MARIMBA = [
-  523.25, 0, 659.25, 0, 783.99, 659.25, 587.33, 0,
-  523.25, 0, 659.25, 783.99, 880.0, 0, 783.99, 0,
-  659.25, 0, 587.33, 659.25, 783.99, 0, 659.25, 587.33,
-  523.25, 0, 587.33, 659.25, 783.99, 0, 1046.5, 0,
-];
-
-// Driving midnight arcade synthwave: Am -> F -> Dm -> E
-const COMBAT_ROOTS = [110.0, 87.31, 73.42, 82.41];
-const COMBAT_ARPS = [
-  [220.0, 261.63, 329.63, 440.0],
-  [174.61, 220.0, 261.63, 349.23],
-  [146.83, 174.61, 220.0, 293.66],
-  [164.81, 207.65, 246.94, 329.63],
-];
-
-// Intensified double-tempo Mini-Boss riff (A Phrygian / diminished tension)
-const BOSS_ROOTS = [110.0, 116.54, 110.0, 103.83];
-const BOSS_LEAD = [
-  440.0, 0, 523.25, 466.16, 440.0, 0, 659.25, 523.25,
-  466.16, 0, 523.25, 587.33, 659.25, 0, 587.33, 466.16,
-  440.0, 0, 659.25, 622.25, 659.25, 0, 880.0, 659.25,
-  622.25, 587.33, 523.25, 466.16, 440.0, 523.25, 659.25, 0,
-];
+const TRACK_KEYS = ['bgm_menu', 'bgm_combat', 'bgm_boss'];
 
 /**
- * Procedural Web Audio lookahead BGM synthesizer for Midnight Markdown.
- * Drives cheerful 1990s supermarket bossa-nova muzak, tape-slowdown power outages,
- * midnight synthwave combat grooves, and double-tempo Mini-Boss themes.
+ * Phaser 4 SoundManager BGM controller for Midnight Markdown.
+ * Plays bundled CC0 music tracks for supermarket muzak (menu/shopping),
+ * midnight synthwave combat, and intense mini-boss encounters, with smooth
+ * pause-ducking, volume sliders, and tape-slowdown power-outage transitions.
  */
 export class BgmManager {
-  constructor(muted = false) {
+  constructor(muted = false, volume = AUDIO_DEFAULTS.bgmVolume) {
     this._muted = Boolean(muted);
+    this._volume = this._clampVolume(volume);
+    this._ducked = false;
     this._mode = 'off';
+    this._scene = null;
+    this._sound = null;
     this._ctx = null;
-    this._ownsCtx = false;
-    this._masterGain = null;
-    this._outageFilter = null;
-    this._noiseBuffer = null;
-    this._timerId = null;
-    this._nextStepTime = 0;
-    this._stepIndex = 0;
-    this._activeVoices = new Set();
-    this._outageResetId = null;
+    this._tracks = new Map();
+    this._activeKey = null;
+    this._unlockedHandler = null;
+    this._outageTimerId = null;
+    this._fadeTimerId = null;
     this._destroyed = false;
   }
 
-  /**
-   * Binds an existing Web Audio AudioContext (such as Phaser's SoundManager context).
-   * @param {AudioContext|null} ctx
-   */
-  setContext(ctx) {
-    if (this._destroyed || !ctx || typeof ctx.createOscillator !== 'function') return;
-    if (this._ctx === ctx) return;
-    this._teardownGraph();
-    this._ctx = ctx;
-    this._ownsCtx = false;
-    this._noiseBuffer = null;
-    this._ensureGraph();
-    this._syncAudioParams();
+  _clampVolume(vol) {
+    const num = Number(vol);
+    if (!Number.isFinite(num)) return AUDIO_DEFAULTS.bgmVolume;
+    return Math.max(0, Math.min(1, num));
   }
 
   /**
-   * Unlocks or lazily initializes Web Audio playback inside a user gesture.
+   * Binds the active Phaser.Scene whose SoundManager decodes and plays BGM tracks.
+   * @param {Phaser.Scene|null} scene
+   */
+  attachScene(scene) {
+    this.detachScene();
+    if (this._destroyed || !scene) return;
+    this._scene = scene;
+    this._sound = scene.sound || null;
+    if (scene.sound?.context) {
+      this._ctx = scene.sound.context;
+    }
+
+    try {
+      if (this._sound && typeof this._sound.once === 'function' && this._sound.locked) {
+        this._unlockedHandler = () => {
+          this._unlockedHandler = null;
+          this._syncPlayback();
+        };
+        this._sound.once('unlocked', this._unlockedHandler);
+      }
+    } catch {
+      // Ignore under mocked/headless SoundManagers
+    }
+
+    this._syncPlayback();
+  }
+
+  /**
+   * Unbinds the current scene and disposes retained sound instances safely.
+   */
+  detachScene() {
+    this._clearTimers();
+    try {
+      if (this._sound && this._unlockedHandler && typeof this._sound.off === 'function') {
+        this._sound.off('unlocked', this._unlockedHandler);
+      }
+    } catch {
+      // Ignore
+    }
+    this._unlockedHandler = null;
+
+    for (const track of this._tracks.values()) {
+      try {
+        track.stop?.();
+        track.destroy?.();
+      } catch {
+        // Ignore
+      }
+    }
+    this._tracks.clear();
+    this._activeKey = null;
+    this._sound = null;
+    this._scene = null;
+  }
+
+  /**
+   * Binds an existing Web Audio AudioContext (kept for compatibility).
+   * @param {AudioContext|null} ctx
+   */
+  setContext(ctx) {
+    if (this._destroyed || !ctx) return;
+    this._ctx = ctx;
+  }
+
+  /**
+   * Unlocks Web Audio inside a user gesture and starts any pending BGM mode.
    */
   unlock() {
     if (this._destroyed) return;
     try {
-      const ctx = this._ensureContext();
-      if (!ctx) return;
-      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      if (this._sound?.locked && typeof this._sound.unlock === 'function') {
+        this._sound.unlock();
+      }
+      const ctx = this._sound?.context || this._ctx;
+      if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
         ctx
           .resume()
           .then(() => {
-            if (!this._destroyed && !this._muted && MODE_CONFIGS[this._mode]) {
-              this._ensureGraph();
-              this._nextStepTime = ctx.currentTime + 0.03;
-              this._tickScheduler();
+            if (!this._destroyed) {
+              this._syncPlayback();
             }
           })
           .catch(() => {});
       }
-      this._ensureGraph();
-      if (this._nextStepTime < ctx.currentTime) {
-        this._nextStepTime = ctx.currentTime + 0.04;
-      }
+      this._syncPlayback();
     } catch {
-      // Ignore under restricted or headless environments
+      // Ignore in restricted/headless environments
     }
   }
 
   /**
-   * Switches the active procedural music mode.
+   * Switches the active BGM mode.
    * @param {'menu'|'shopping'|'blackout'|'combat'|'boss'|'gameover'|'off'} mode
    */
   setMode(mode) {
@@ -124,58 +139,40 @@ export class BgmManager {
     const prevMode = this._mode;
     this._mode = nextMode;
 
-    if (this._outageResetId !== null) {
-      clearTimeout(this._outageResetId);
-      this._outageResetId = null;
+    if (nextMode !== 'blackout') {
+      this._clearOutageTimer();
     }
+    this._clearFadeTimer();
 
-    if (nextMode === 'blackout' || nextMode === 'gameover' || nextMode === 'off') {
-      this._stopScheduler();
-      if (nextMode === 'gameover' || nextMode === 'off') {
-        this._fadeAndSilence(nextMode === 'gameover' ? 0.25 : 0.08);
-      } else {
-        this._silenceImmediate();
-      }
+    if (nextMode === 'blackout' || nextMode === 'off') {
+      this._stopAllTracks();
       return;
     }
 
-    // Restore normal filter cutoff and master volume after any prior outage or fade
-    this._restoreOutputStage();
+    if (nextMode === 'gameover') {
+      this._fadeOutActiveTrack(260);
+      return;
+    }
 
-    // Seamlessly keep muzak running across menu <-> shopping transitions
+    // Keep menu muzak playing seamlessly across menu <-> shopping transitions
     const keptMuzak =
       (prevMode === 'menu' || prevMode === 'shopping') &&
       (nextMode === 'menu' || nextMode === 'shopping');
 
-    if (!keptMuzak) {
-      this._stepIndex = 0;
-      if (this._ctx) {
-        this._nextStepTime = this._ctx.currentTime + 0.04;
-      }
-    }
-
-    if (!this._muted) {
-      this._startScheduler();
-    }
+    this._syncPlayback({ restartIfDifferent: !keptMuzak });
   }
 
   /**
-   * Mutes or unmutes procedural BGM playback without resetting the active mode.
+   * Mutes or unmutes BGM without resetting the active mode or track progress.
    * @param {boolean} muted
    */
   setMuted(muted) {
     this._muted = Boolean(muted);
-    this._syncAudioParams();
     if (this._muted) {
-      this._stopScheduler();
-      this._stopActiveVoices();
-    } else if (MODE_CONFIGS[this._mode]) {
+      this._pauseActiveTrack();
+    } else {
       this.unlock();
-      this._restoreOutputStage();
-      if (this._ctx) {
-        this._nextStepTime = this._ctx.currentTime + 0.04;
-      }
-      this._startScheduler();
+      this._syncPlayback();
     }
   }
 
@@ -188,584 +185,273 @@ export class BgmManager {
   }
 
   /**
-   * Dramatically slows and filters active music like a dying tape player over ~650ms,
-   * then transitions into total `'blackout'` silence.
+   * Sets normalized master BGM volume [0..1] and updates live playback immediately.
+   * @param {number} volume
    */
-  triggerPowerOutage() {
-    if (this._destroyed) return;
-    this._stopScheduler();
-    this._mode = 'blackout';
-
-    if (this._outageResetId !== null) {
-      clearTimeout(this._outageResetId);
-      this._outageResetId = null;
-    }
-
-    try {
-      const ctx = this._ctx;
-      if (!ctx || !this._masterGain || !this._outageFilter) return;
-
-      const now = ctx.currentTime;
-      // Ensure at least one warm dying muzak chord is audible to pitch-bend if transitioning cleanly
-      if (this._activeVoices.size === 0 && !this._muted && ctx.state === 'running') {
-        for (const freq of MUZAK_CHORDS[0]) {
-          this._playRhodesVoice(freq, now, 0.64, 0.13);
-        }
-      }
-
-      for (const osc of this._activeVoices) {
-        try {
-          if (osc.detune) {
-            osc.detune.cancelScheduledValues(now);
-            osc.detune.setValueAtTime(osc.detune.value || 0, now);
-            osc.detune.linearRampToValueAtTime(-2400, now + 0.62);
-          }
-        } catch {
-          // Ignore individual voice errors
-        }
-      }
-
-      this._outageFilter.frequency.cancelScheduledValues(now);
-      this._outageFilter.frequency.setValueAtTime(
-        Math.max(120, this._outageFilter.frequency.value || 18000),
-        now
-      );
-      this._outageFilter.frequency.exponentialRampToValueAtTime(95, now + 0.62);
-
-      this._masterGain.gain.cancelScheduledValues(now);
-      this._masterGain.gain.setValueAtTime(
-        Math.max(0.0001, this._masterGain.gain.value || (this._muted ? 0.0001 : MASTER_VOLUME)),
-        now
-      );
-      this._masterGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
-
-      this._outageResetId = setTimeout(() => {
-        this._outageResetId = null;
-        if (this._mode === 'blackout') {
-          this._stopActiveVoices();
-        }
-      }, 680);
-    } catch {
-      // Ignore Web Audio errors under headless environments
-    }
+  setVolume(volume) {
+    this._volume = this._clampVolume(volume);
+    this._applyVolumeToActiveTrack();
   }
 
   /**
-   * Stops scheduling and tears down internal audio nodes safely.
+   * Returns current BGM volume [0..1].
+   * @returns {number}
+   */
+  getVolume() {
+    return this._volume;
+  }
+
+  /**
+   * Ducks BGM volume cleanly while a pause submenu is open.
+   * @param {boolean} ducked
+   */
+  setDuck(ducked) {
+    this._ducked = Boolean(ducked);
+    this._applyVolumeToActiveTrack();
+  }
+
+  /**
+   * Dramatically slows and pitches down active shopping muzak like a dying tape
+   * deck over ~650ms during the opening supermarket blackout.
+   */
+  triggerPowerOutage() {
+    if (this._destroyed) return;
+    this._mode = 'blackout';
+    this._clearFadeTimer();
+    this._clearOutageTimer();
+
+    const activeTrack = this._activeKey ? this._tracks.get(this._activeKey) : null;
+    if (!activeTrack || !activeTrack.isPlaying) {
+      this._stopAllTracks();
+      return;
+    }
+
+    const startVol = Number.isFinite(activeTrack.volume) ? activeTrack.volume : this._effectiveVolume();
+    const durationMs = 640;
+    const stepMs = 25;
+    let elapsed = 0;
+
+    this._outageTimerId = setInterval(() => {
+      elapsed += stepMs;
+      const p = Math.min(1, elapsed / durationMs);
+      try {
+        activeTrack.setRate?.(1 - p * 0.56);
+        activeTrack.setDetune?.(-1200 * p);
+        activeTrack.setVolume?.(Math.max(0.0001, startVol * (1 - p)));
+      } catch {
+        // Ignore individual property errors
+      }
+      if (p >= 1) {
+        this._clearOutageTimer();
+        try {
+          activeTrack.stop?.();
+          activeTrack.setRate?.(1);
+          activeTrack.setDetune?.(0);
+          activeTrack.setVolume?.(this._effectiveVolume());
+        } catch {
+          // Ignore
+        }
+        if (this._activeKey === 'bgm_menu') {
+          this._activeKey = null;
+        }
+      }
+    }, stepMs);
+  }
+
+  /**
+   * Stops playback and tears down retained tracks and timers cleanly.
    */
   destroy() {
     this._destroyed = true;
     this._mode = 'off';
-    this._stopScheduler();
-    if (this._outageResetId !== null) {
-      clearTimeout(this._outageResetId);
-      this._outageResetId = null;
-    }
-    this._stopActiveVoices();
-    this._teardownGraph();
-    if (this._ownsCtx && this._ctx && typeof this._ctx.close === 'function') {
-      try {
-        this._ctx.close().catch(() => {});
-      } catch {
-        // Ignore close errors
-      }
-    }
+    this.detachScene();
     this._ctx = null;
-    this._ownsCtx = false;
   }
 
-  _ensureContext() {
-    if (this._ctx) return this._ctx;
-    if (typeof window === 'undefined') return null;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return null;
-    this._ctx = new AudioCtx();
-    this._ownsCtx = true;
-    return this._ctx;
+  _effectiveVolume() {
+    if (this._muted) return 0;
+    const duckMult = this._ducked ? 0.38 : 1.0;
+    return Math.max(0, Math.min(1, this._volume * duckMult));
   }
 
-  _ensureGraph() {
-    const ctx = this._ctx;
-    if (!ctx || this._masterGain) return;
+  _hasCachedAudio(key) {
     try {
-      this._outageFilter = ctx.createBiquadFilter();
-      this._outageFilter.type = 'lowpass';
-      this._outageFilter.frequency.setValueAtTime(18000, ctx.currentTime);
-      this._outageFilter.Q.setValueAtTime(0.8, ctx.currentTime);
-
-      this._masterGain = ctx.createGain();
-      this._masterGain.gain.setValueAtTime(this._muted ? 0 : MASTER_VOLUME, ctx.currentTime);
-
-      this._outageFilter.connect(this._masterGain);
-      this._masterGain.connect(ctx.destination);
+      const audioCache = this._scene?.cache?.audio;
+      if (!audioCache) return false;
+      if (typeof audioCache.exists === 'function') return audioCache.exists(key);
+      if (typeof audioCache.has === 'function') return audioCache.has(key);
+      return false;
     } catch {
-      this._outageFilter = null;
-      this._masterGain = null;
+      return false;
     }
   }
 
-  _teardownGraph() {
-    try {
-      this._outageFilter?.disconnect?.();
-      this._masterGain?.disconnect?.();
-    } catch {
-      // Ignore disconnect errors
+  _getOrCreateTrack(key) {
+    if (this._tracks.has(key)) {
+      return this._tracks.get(key);
     }
-    this._outageFilter = null;
-    this._masterGain = null;
-  }
+    if (!this._sound || typeof this._sound.add !== 'function') return null;
+    if (!this._hasCachedAudio(key)) return null;
 
-  _syncAudioParams() {
     try {
-      if (!this._ctx || !this._masterGain) return;
-      const now = this._ctx.currentTime;
-      this._masterGain.gain.cancelScheduledValues(now);
-      this._masterGain.gain.setTargetAtTime(this._muted ? 0 : MASTER_VOLUME, now, 0.03);
-    } catch {
-      // Ignore
-    }
-  }
-
-  _restoreOutputStage() {
-    try {
-      if (!this._ctx || !this._masterGain || !this._outageFilter) return;
-      const now = this._ctx.currentTime;
-      this._outageFilter.frequency.cancelScheduledValues(now);
-      this._outageFilter.frequency.setValueAtTime(18000, now);
-      this._masterGain.gain.cancelScheduledValues(now);
-      this._masterGain.gain.setValueAtTime(this._muted ? 0 : MASTER_VOLUME, now);
-    } catch {
-      // Ignore
-    }
-  }
-
-  _fadeAndSilence(fadeSec = 0.2) {
-    try {
-      if (!this._ctx || !this._masterGain) {
-        this._stopActiveVoices();
-        return;
+      const sound = this._sound.add(key, {
+        loop: true,
+        volume: this._effectiveVolume(),
+      });
+      if (sound) {
+        this._tracks.set(key, sound);
       }
-      const now = this._ctx.currentTime;
-      this._masterGain.gain.cancelScheduledValues(now);
-      this._masterGain.gain.setValueAtTime(
-        Math.max(0.0001, this._masterGain.gain.value || MASTER_VOLUME),
-        now
-      );
-      this._masterGain.gain.exponentialRampToValueAtTime(0.0001, now + fadeSec);
+      return sound || null;
     } catch {
-      // Ignore
+      return null;
     }
   }
 
-  _silenceImmediate() {
-    try {
-      if (this._ctx && this._masterGain) {
-        const now = this._ctx.currentTime;
-        this._masterGain.gain.cancelScheduledValues(now);
-        this._masterGain.gain.setValueAtTime(0.0001, now);
-      }
-    } catch {
-      // Ignore
-    }
-    this._stopActiveVoices();
-  }
-
-  _stopActiveVoices() {
-    for (const osc of [...this._activeVoices]) {
-      try {
-        osc.stop?.();
-        osc.disconnect?.();
-      } catch {
-        // Ignore
-      }
-    }
-    this._activeVoices.clear();
-  }
-
-  _startScheduler() {
-    if (this._timerId !== null) return;
-    this._tickScheduler();
-    this._timerId = setInterval(() => this._tickScheduler(), SCHEDULER_INTERVAL_MS);
-  }
-
-  _stopScheduler() {
-    if (this._timerId !== null) {
-      clearInterval(this._timerId);
-      this._timerId = null;
-    }
-  }
-
-  _tickScheduler() {
+  _syncPlayback() {
     if (this._destroyed || this._muted) return;
-    const cfg = MODE_CONFIGS[this._mode];
-    if (!cfg) return;
+    const targetKey = MODE_TRACK_KEY[this._mode];
+    if (!targetKey) return;
+    if (!this._sound) return;
 
-    try {
-      const ctx = this._ctx;
-      if (!ctx || ctx.state !== 'running') return;
-      this._ensureGraph();
-      if (!this._outageFilter) return;
-
-      const stepSec = 60 / cfg.bpm / 4;
-      if (!Number.isFinite(this._nextStepTime) || this._nextStepTime < ctx.currentTime - 0.1) {
-        this._nextStepTime = ctx.currentTime + 0.03;
+    // Defer playback until Phaser's SoundManager finishes unlocking after user gesture
+    if (this._sound.locked) {
+      if (!this._unlockedHandler && typeof this._sound.once === 'function') {
+        this._unlockedHandler = () => {
+          this._unlockedHandler = null;
+          this._syncPlayback();
+        };
+        this._sound.once('unlocked', this._unlockedHandler);
       }
-
-      while (this._nextStepTime < ctx.currentTime + LOOKAHEAD_SEC) {
-        this._scheduleStep(cfg.style, this._stepIndex, this._nextStepTime, stepSec);
-        this._nextStepTime += stepSec;
-        this._stepIndex = (this._stepIndex + 1) % cfg.steps;
-      }
-    } catch {
-      // Ignore scheduling errors under restricted contexts
-    }
-  }
-
-  _scheduleStep(style, step, time, stepSec) {
-    if (style === 'muzak') {
-      this._scheduleMuzakStep(step, time, stepSec);
-    } else if (style === 'synthwave') {
-      this._scheduleCombatStep(step, time, stepSec);
-    } else if (style === 'boss') {
-      this._scheduleBossStep(step, time, stepSec);
-    }
-  }
-
-  _scheduleMuzakStep(step, time, stepSec) {
-    const chordIdx = Math.floor(step / 8) % MUZAK_CHORDS.length;
-    if (MUZAK_CHORD_STEPS.has(step)) {
-      const chord = MUZAK_CHORDS[chordIdx];
-      for (const freq of chord) {
-        this._playRhodesVoice(freq, time, stepSec * 2.8, 0.11);
-      }
+      return;
     }
 
-    const bassFreq = MUZAK_BASS[step];
-    if (bassFreq > 0) {
-      this._playWarmBass(bassFreq, time, stepSec * 2.1, 0.34);
-    }
+    const track = this._getOrCreateTrack(targetKey);
+    if (!track) return;
 
-    const melFreq = MUZAK_MARIMBA[step];
-    if (melFreq > 0) {
-      this._playMarimba(melFreq, time, stepSec * 1.4, 0.16);
-    }
-
-    // Crisp brushed closed hi-hat on 8th notes
-    if (step % 2 === 0) {
-      this._playBrushedHat(time, step % 4 === 2 ? 0.08 : 0.05);
-    }
-  }
-
-  _scheduleCombatStep(step, time, stepSec) {
-    const barIdx = Math.floor(step / 8) % COMBAT_ROOTS.length;
-    const root = COMBAT_ROOTS[barIdx];
-    const arpChord = COMBAT_ARPS[barIdx];
-
-    // Driving octave bassline on 8th notes
-    if (step % 2 === 0) {
-      const freq = step % 4 === 2 ? root * 2 : root;
-      this._playSynthBass(freq, time, stepSec * 1.65, 0.28, 620);
-    }
-
-    // Minor synth arpeggio pulse on 16ths
-    const arpFreq = arpChord[step % arpChord.length];
-    this._playArpNote(arpFreq, time, stepSec * 0.88, step % 2 === 0 ? 0.12 : 0.08);
-
-    // Four-on-the-floor kick + crisp snare & hat groove
-    if (step % 4 === 0) {
-      this._playKick(time, 0.55);
-    }
-    if (step % 8 === 4) {
-      this._playSnare(time, 0.22);
-    }
-    if (step % 2 === 1) {
-      this._playBrushedHat(time, 0.075);
-    }
-  }
-
-  _scheduleBossStep(step, time, stepSec) {
-    const barIdx = Math.floor(step / 8) % BOSS_ROOTS.length;
-    const root = BOSS_ROOTS[barIdx];
-
-    // Relentless double-tempo 16th octave bass
-    const bassFreq = step % 2 === 1 ? root * 2 : root;
-    this._playSynthBass(bassFreq, time, stepSec * 0.85, 0.3, 880);
-
-    // High tension lead
-    const leadFreq = BOSS_LEAD[step];
-    if (leadFreq > 0) {
-      this._playBossLead(leadFreq, time, stepSec * 1.35, 0.15);
-    }
-
-    // Driving double kick + snare + hat
-    if (step % 4 === 0 || step % 16 === 14) {
-      this._playKick(time, 0.62);
-    }
-    if (step % 8 === 4) {
-      this._playSnare(time, 0.28);
-    }
-    this._playBrushedHat(time, step % 2 === 1 ? 0.09 : 0.045);
-  }
-
-  _trackOsc(osc, stopTime) {
-    this._activeVoices.add(osc);
-    osc.onended = () => {
-      this._activeVoices.delete(osc);
+    // Switch tracks cleanly
+    for (const key of TRACK_KEYS) {
+      if (key === targetKey) continue;
+      const other = this._tracks.get(key);
+      if (!other) continue;
       try {
-        osc.disconnect();
+        if (key === 'bgm_combat' && targetKey === 'bgm_boss') {
+          // Pause combat music during mini-boss so it resumes cleanly afterward
+          if (other.isPlaying) {
+            other.pause?.();
+          }
+        } else if (other.isPlaying || other.isPaused) {
+          other.stop?.();
+          other.setRate?.(1);
+          other.setDetune?.(0);
+        }
       } catch {
         // Ignore
       }
-    };
-    osc.stop(stopTime);
-  }
-
-  _playRhodesVoice(freq, time, dur, peak) {
-    const ctx = this._ctx;
-    const oscA = ctx.createOscillator();
-    const oscB = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const filter = ctx.createBiquadFilter();
-
-    oscA.type = 'triangle';
-    oscA.frequency.setValueAtTime(freq, time);
-    oscB.type = 'sine';
-    oscB.frequency.setValueAtTime(freq, time);
-    oscB.detune.setValueAtTime(6, time);
-
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(1650, time);
-
-    gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(peak, time + 0.016);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-
-    oscA.connect(filter);
-    oscB.connect(filter);
-    filter.connect(gain);
-    gain.connect(this._outageFilter);
-
-    oscA.start(time);
-    oscB.start(time);
-    this._trackOsc(oscA, time + dur + 0.02);
-    this._trackOsc(oscB, time + dur + 0.02);
-  }
-
-  _playWarmBass(freq, time, dur, peak) {
-    const ctx = this._ctx;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, time);
-
-    gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(peak, time + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-
-    osc.connect(gain);
-    gain.connect(this._outageFilter);
-    osc.start(time);
-    this._trackOsc(osc, time + dur + 0.02);
-  }
-
-  _playMarimba(freq, time, dur, peak) {
-    const ctx = this._ctx;
-    const osc = ctx.createOscillator();
-    const overtone = ctx.createOscillator();
-    const gain = ctx.createGain();
-    const overGain = ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, time);
-    overtone.type = 'sine';
-    overtone.frequency.setValueAtTime(freq * 4, time);
-
-    overGain.gain.setValueAtTime(0.18, time);
-    overGain.gain.exponentialRampToValueAtTime(0.001, time + 0.045);
-
-    gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(peak, time + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-
-    osc.connect(gain);
-    overtone.connect(overGain);
-    overGain.connect(gain);
-    gain.connect(this._outageFilter);
-
-    osc.start(time);
-    overtone.start(time);
-    this._trackOsc(osc, time + dur + 0.02);
-    this._trackOsc(overtone, time + 0.06);
-  }
-
-  _playSynthBass(freq, time, dur, peak, cutoffHz) {
-    const ctx = this._ctx;
-    const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(freq, time);
-
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(cutoffHz, time);
-    filter.frequency.exponentialRampToValueAtTime(190, time + dur);
-    filter.Q.setValueAtTime(2.5, time);
-
-    gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(peak, time + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this._outageFilter);
-    osc.start(time);
-    this._trackOsc(osc, time + dur + 0.02);
-  }
-
-  _playArpNote(freq, time, dur, peak) {
-    const ctx = this._ctx;
-    const osc = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(freq, time);
-
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(2100, time);
-    filter.frequency.exponentialRampToValueAtTime(650, time + dur);
-
-    gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(peak, time + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this._outageFilter);
-    osc.start(time);
-    this._trackOsc(osc, time + dur + 0.02);
-  }
-
-  _playBossLead(freq, time, dur, peak) {
-    const ctx = this._ctx;
-    const oscA = ctx.createOscillator();
-    const oscB = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-
-    oscA.type = 'sawtooth';
-    oscA.frequency.setValueAtTime(freq, time);
-    oscB.type = 'square';
-    oscB.frequency.setValueAtTime(freq, time);
-    oscB.detune.setValueAtTime(-9, time);
-
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(3200, time);
-    filter.frequency.exponentialRampToValueAtTime(920, time + dur);
-
-    gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(peak, time + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + dur);
-
-    oscA.connect(filter);
-    oscB.connect(filter);
-    filter.connect(gain);
-    gain.connect(this._outageFilter);
-
-    oscA.start(time);
-    oscB.start(time);
-    this._trackOsc(oscA, time + dur + 0.02);
-    this._trackOsc(oscB, time + dur + 0.02);
-  }
-
-  _playKick(time, peak) {
-    const ctx = this._ctx;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(135, time);
-    osc.frequency.exponentialRampToValueAtTime(42, time + 0.11);
-
-    gain.gain.setValueAtTime(peak, time);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.14);
-
-    osc.connect(gain);
-    gain.connect(this._outageFilter);
-    osc.start(time);
-    this._trackOsc(osc, time + 0.15);
-  }
-
-  _playSnare(time, peak) {
-    const ctx = this._ctx;
-    const buffer = this._getNoiseBuffer();
-    if (buffer) {
-      const noise = ctx.createBufferSource();
-      noise.buffer = buffer;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(1800, time);
-      filter.Q.setValueAtTime(0.9, time);
-
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(peak, time);
-      gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.12);
-
-      noise.connect(filter);
-      filter.connect(gain);
-      gain.connect(this._outageFilter);
-      noise.start(time);
-      noise.stop(time + 0.13);
     }
 
-    const body = ctx.createOscillator();
-    const bodyGain = ctx.createGain();
-    body.type = 'triangle';
-    body.frequency.setValueAtTime(210, time);
-    body.frequency.exponentialRampToValueAtTime(110, time + 0.07);
-    bodyGain.gain.setValueAtTime(peak * 0.65, time);
-    bodyGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.08);
+    this._activeKey = targetKey;
+    const vol = this._effectiveVolume();
 
-    body.connect(bodyGain);
-    bodyGain.connect(this._outageFilter);
-    body.start(time);
-    this._trackOsc(body, time + 0.09);
-  }
+    try {
+      track.setRate?.(1);
+      track.setDetune?.(0);
+      track.setLoop?.(true);
+      track.setVolume?.(vol);
 
-  _playBrushedHat(time, peak) {
-    const ctx = this._ctx;
-    const buffer = this._getNoiseBuffer();
-    if (!buffer) return;
-    const noise = ctx.createBufferSource();
-    noise.buffer = buffer;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'highpass';
-    filter.frequency.setValueAtTime(6400, time);
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(peak, time);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.038);
-
-    noise.connect(filter);
-    filter.connect(gain);
-    gain.connect(this._outageFilter);
-    noise.start(time);
-    noise.stop(time + 0.042);
-  }
-
-  _getNoiseBuffer() {
-    if (!this._ctx) return null;
-    if (this._noiseBuffer) return this._noiseBuffer;
-    const len = Math.floor(this._ctx.sampleRate * 0.25);
-    const buffer = this._ctx.createBuffer(1, len, this._ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < len; i += 1) {
-      data[i] = Math.random() * 2 - 1;
+      if (track.isPaused) {
+        track.resume?.();
+      } else if (!track.isPlaying) {
+        track.play?.({ loop: true, volume: vol });
+      }
+    } catch {
+      // Ignore under headless/mocked environments
     }
-    this._noiseBuffer = buffer;
-    return buffer;
+  }
+
+  _applyVolumeToActiveTrack() {
+    const vol = this._effectiveVolume();
+    for (const track of this._tracks.values()) {
+      try {
+        if (track.isPlaying || track.isPaused) {
+          track.setVolume?.(vol);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  _pauseActiveTrack() {
+    for (const track of this._tracks.values()) {
+      try {
+        if (track.isPlaying) {
+          track.pause?.();
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  _stopAllTracks() {
+    this._clearTimers();
+    for (const track of this._tracks.values()) {
+      try {
+        if (track.isPlaying || track.isPaused) {
+          track.stop?.();
+        }
+        track.setRate?.(1);
+        track.setDetune?.(0);
+      } catch {
+        // Ignore
+      }
+    }
+    this._activeKey = null;
+  }
+
+  _fadeOutActiveTrack(durationMs = 250) {
+    this._clearFadeTimer();
+    const activeTrack = this._activeKey ? this._tracks.get(this._activeKey) : null;
+    if (!activeTrack || (!activeTrack.isPlaying && !activeTrack.isPaused)) {
+      this._stopAllTracks();
+      return;
+    }
+
+    const startVol = Number.isFinite(activeTrack.volume) ? activeTrack.volume : this._effectiveVolume();
+    const stepMs = 25;
+    let elapsed = 0;
+
+    this._fadeTimerId = setInterval(() => {
+      elapsed += stepMs;
+      const p = Math.min(1, elapsed / durationMs);
+      try {
+        activeTrack.setVolume?.(Math.max(0.0001, startVol * (1 - p)));
+      } catch {
+        // Ignore
+      }
+      if (p >= 1) {
+        this._clearFadeTimer();
+        this._stopAllTracks();
+      }
+    }, stepMs);
+  }
+
+  _clearOutageTimer() {
+    if (this._outageTimerId !== null) {
+      clearInterval(this._outageTimerId);
+      this._outageTimerId = null;
+    }
+  }
+
+  _clearFadeTimer() {
+    if (this._fadeTimerId !== null) {
+      clearInterval(this._fadeTimerId);
+      this._fadeTimerId = null;
+    }
+  }
+
+  _clearTimers() {
+    this._clearOutageTimer();
+    this._clearFadeTimer();
   }
 }

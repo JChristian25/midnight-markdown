@@ -1,3 +1,5 @@
+import { AUDIO_DEFAULTS } from '../config/catalog.js';
+
 const DEFAULT_LISTENER_X = 960;
 const PAN_HALF_RANGE = 420;
 const MAX_STEREO_PAN = 0.75;
@@ -32,8 +34,9 @@ function pickRandom(list) {
  * All audio operations are guarded in try/catch for headless and unit-test safety.
  */
 export class SfxManager {
-  constructor(muted = false) {
+  constructor(muted = false, volume = AUDIO_DEFAULTS.sfxVolume) {
     this.muted = Boolean(muted);
+    this.volume = Math.max(0, Math.min(1, Number(volume) || AUDIO_DEFAULTS.sfxVolume));
     this.scene = null;
     this.sound = null;
     this.ambientWanted = false;
@@ -52,7 +55,6 @@ export class SfxManager {
     this.sound = scene?.sound || null;
     try {
       if (this.sound) {
-        this.sound.mute = this.muted;
         if (typeof this.sound.once === 'function' && this.sound.locked) {
           this._onUnlocked = () => {
             if (this.ambientWanted && !this.muted) {
@@ -89,22 +91,41 @@ export class SfxManager {
 
   /**
    * Enables or disables all combat, UI, and ambient audio output.
+   * Does not touch global SoundManager.mute so BGM stays independent.
    * @param {boolean} bool
    */
   setMuted(bool) {
     this.muted = Boolean(bool);
-    try {
-      if (this.sound) {
-        this.sound.mute = this.muted;
-      }
-    } catch {
-      // Ignore in mocked sound managers
-    }
     if (this.muted) {
       this._stopAmbient();
     } else if (this.ambientWanted) {
       this._startAmbient();
     }
+  }
+
+  /**
+   * Sets master SFX volume [0..1] for sample playback and procedural synths.
+   * @param {number} volume
+   */
+  setVolume(volume) {
+    const num = Number(volume);
+    this.volume = Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : AUDIO_DEFAULTS.sfxVolume;
+    if (this._ambientNodes?.masterGain && this._ambientNodes?.ctx) {
+      try {
+        const now = this._ambientNodes.ctx.currentTime;
+        this._ambientNodes.masterGain.gain.setTargetAtTime(
+          this.muted ? 0 : AMBIENT_GAIN * this.volume,
+          now,
+          0.04
+        );
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  getVolume() {
+    return this.volume;
   }
 
   /**
@@ -142,13 +163,13 @@ export class SfxManager {
   }
 
   _playSound(key, { volume = 0.6, pan = 0, rate = 1 } = {}) {
-    if (this.muted) return false;
+    if (this.muted || this.volume <= 0) return false;
     try {
       if (!this.sound || typeof this.sound.play !== 'function') return false;
       if (!this._hasCachedKey(key)) return false;
       return Boolean(
         this.sound.play(key, {
-          volume,
+          volume: Math.max(0, Math.min(1, volume * this.volume)),
           pan,
           rate,
         })
@@ -625,7 +646,7 @@ export class SfxManager {
   }
 
   _prepareSynth(x = DEFAULT_LISTENER_X, listenerX = DEFAULT_LISTENER_X) {
-    if (this.muted) return null;
+    if (this.muted || this.volume <= 0) return null;
     try {
       const ctx = this._getWebAudioContext();
       if (!ctx || typeof ctx.createOscillator !== 'function') return null;
@@ -636,12 +657,15 @@ export class SfxManager {
         this.sound?.masterMuteNode ||
         this.sound?.masterVolumeNode ||
         ctx.destination;
-      let dest = baseDest;
+      const masterGain = ctx.createGain();
+      masterGain.gain.setValueAtTime(this.volume, ctx.currentTime);
+      masterGain.connect(baseDest);
+      let dest = masterGain;
       const pan = this.computePan(x, listenerX);
       if (Math.abs(pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
         const panner = ctx.createStereoPanner();
         panner.pan.setValueAtTime(pan, ctx.currentTime);
-        panner.connect(baseDest);
+        panner.connect(masterGain);
         dest = panner;
       }
       return { ctx, dest, now: ctx.currentTime };
@@ -742,7 +766,7 @@ export class SfxManager {
       filter.Q.setValueAtTime(1.1, ctx.currentTime);
 
       masterGain.gain.setValueAtTime(0.0001, ctx.currentTime);
-      masterGain.gain.linearRampToValueAtTime(AMBIENT_GAIN, ctx.currentTime + 0.18);
+      masterGain.gain.linearRampToValueAtTime(AMBIENT_GAIN * this.volume, ctx.currentTime + 0.18);
 
       const destination =
         this.sound?.masterMuteNode ||

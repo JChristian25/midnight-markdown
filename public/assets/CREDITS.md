@@ -2,10 +2,14 @@
 
 ## Kenney Assets (CC0 1.0 Public Domain)
 All Kenney packs listed below are licensed under **Creative Commons Zero (CC0 1.0 Universal)**:
-- **Audio:**
+- **Audio (SFX):**
   - *Kenney Impact Sounds* (`cart_ram_1/2.ogg`, `domino_smash.ogg`, `tin_hit_1..3.ogg`, `soda_hit.ogg`, `soda_pop.ogg`, `frozen_hit.ogg`, `player_hurt.ogg`, `shelf_thud.ogg`, `opening_bell.ogg`, `step_1..3.ogg`)
   - *Kenney RPG Audio* (`tag_click.ogg`, `tag_burst.ogg`, `coins_1/2.ogg`, `wave_start.ogg`)
   - *Kenney Interface Sounds* (`ui_click.wav`, `ui_confirm.wav`, `ui_upgrade.wav`, `ui_error.wav`, `soda_fizz.wav`, `gameover_bong.wav`)
+- **Background Music (CC0 1.0 Public Domain — OpenGameArt.org):**
+  - `bgm_menu.mp3` — *8bit Bossa* by **Joth** (`opengameart.org/content/bossa-nova`)
+  - `bgm_combat.mp3` — *Cyberpunk Moonlight Sonata v2* by **Joth** (`opengameart.org/content/cyberpunk-moonlight-sonata`)
+  - `bgm_boss.mp3` — *Epic Boss Battle [Seamlessly Looping]* by **Juhani Junkala / SubspaceAudio** (`opengameart.org/content/boss-battle-music`)
 - **2D Sprites & Icons:**
   - *Kenney Topdown Shooter* (`clerk_cart.png`, `clerk_gun.png`, `clerk_rapid.png`)
   - *Kenney Particle Pack* (`fx_spark.png`, `fx_smoke.png`, `fx_circle.png`, `fx_flare.png`, `fx_light.png`)
