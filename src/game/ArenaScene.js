@@ -26,6 +26,7 @@ import {
   worldToChunk,
 } from './infiniteWorld.js';
 import { getDifficultyParams } from './layoutGenerator.js';
+import { computeRaycastCircle, computeRaycastCone } from './raycastLight.js';
 import { SfxManager } from './sfx.js';
 import { ensureTextures } from './textures.js';
 
@@ -56,6 +57,9 @@ const AUDIO_ASSETS = [
   { key: 'ui_confirm', url: '/assets/audio/ui_confirm.wav' },
   { key: 'ui_upgrade', url: '/assets/audio/ui_upgrade.wav' },
   { key: 'ui_error', url: '/assets/audio/ui_error.wav' },
+  { key: 'bgm_menu', url: '/assets/audio/bgm_menu.mp3' },
+  { key: 'bgm_combat', url: '/assets/audio/bgm_combat.mp3' },
+  { key: 'bgm_boss', url: '/assets/audio/bgm_boss.mp3' },
 ];
 
 const REAL_SPRITE_ASSETS = [
@@ -112,8 +116,8 @@ const SPLAT_COLORS = {
 
 const SPAWN_PLAZA_CENTER = { x: 320, y: 320 };
 const INTRO_WALK_START = { x: 170, y: 320 };
-const FLASHLIGHT_MASK_W = 560;
-const FLASHLIGHT_MASK_H = 360;
+const FLASHLIGHT_MASK_W = 640;
+const FLASHLIGHT_MASK_H = 412;
 const MAX_SOAPY_PUDDLES = 4;
 const MAX_FLOOR_DECALS = 26;
 const FLOOR_DECAL_TTL_MS = 6000;
@@ -169,6 +173,8 @@ export class ArenaScene extends Phaser.Scene {
     this.bgmMuted = false;
 
     this.combatActive = false;
+    this.isPaused = false;
+    this.pausedFromPhase = null;
     this.introActive = false;
     this.introElapsedMs = 0;
     this._introOutageTriggered = false;
@@ -182,8 +188,11 @@ export class ArenaScene extends Phaser.Scene {
     this.aimAngle = 0;
     this._aimMode = 'keyboard';
     this.lightFlashes = [];
+    this.lightPhaseSec = 0;
     this.darknessCanvasTex = null;
     this.darknessOverlay = null;
+    this.lightTintCanvasTex = null;
+    this.lightTintOverlay = null;
     this.eyeGlowGraphics = null;
 
     this.floorId = 'main_market';
@@ -205,6 +214,7 @@ export class ArenaScene extends Phaser.Scene {
     this.mopSpinBaseAngle = 0;
     this.shelfThudCooldownMs = 0;
     this.clearancePulseAccumMs = 0;
+    this._regenAccum = 0;
 
     this.bossesSpawned = 0;
     this.activeBoss = null;
@@ -248,6 +258,7 @@ export class ArenaScene extends Phaser.Scene {
       damageMultiplier: 1,
       cooldownMultiplier: 1,
       knockbackMultiplier: 1,
+      hpRegenPerSec: 0,
       clearanceShockwaveStacks: 0,
       weapons: [{ id: 'cart', tier: 1, rarity: 'common' }],
     };
@@ -291,13 +302,20 @@ export class ArenaScene extends Phaser.Scene {
       this.sfxMuted = this.runState.sfxMuted;
       this.sfx.setMuted(this.sfxMuted);
     }
+    if (this.runState && typeof this.runState.sfxVolume === 'number') {
+      this.sfx.setVolume(this.runState.sfxVolume);
+    }
     if (this.runState && typeof this.runState.bgmMuted === 'boolean') {
       this.bgmMuted = this.runState.bgmMuted;
       this.bgm.setMuted(this.bgmMuted);
     }
+    if (this.runState && typeof this.runState.bgmVolume === 'number') {
+      this.bgm.setVolume(this.runState.bgmVolume);
+    }
 
     ensureTextures(this);
     this.sfx.attachScene(this);
+    this.bgm.attachScene(this);
     if (this.sound?.context) {
       this.bgm.setContext(this.sound.context);
     }
@@ -318,9 +336,12 @@ export class ArenaScene extends Phaser.Scene {
     this.cueGraphics = this.add.graphics().setDepth(18);
     this.portalGraphics = this.add.graphics().setDepth(22);
 
-    // Dynamic Darkness + Character Flashlight CanvasTexture stretched across viewport
+    // Dynamic Darkness + Raycasted Flashlight + Volumetric Colored Light CanvasTextures
     if (this.textures?.exists?.('flashlight_mask')) {
       this.textures.remove('flashlight_mask');
+    }
+    if (this.textures?.exists?.('flashlight_tint')) {
+      this.textures.remove('flashlight_tint');
     }
     this.darknessCanvasTex =
       typeof this.textures?.createCanvas === 'function'
@@ -336,6 +357,23 @@ export class ArenaScene extends Phaser.Scene {
     } else {
       this.darknessOverlay = null;
     }
+
+    this.lightTintCanvasTex =
+      typeof this.textures?.createCanvas === 'function'
+        ? this.textures.createCanvas('flashlight_tint', FLASHLIGHT_MASK_W, FLASHLIGHT_MASK_H)
+        : null;
+    if (this.lightTintCanvasTex) {
+      this.lightTintOverlay = this.add
+        .image(VIEWPORT_CONFIG.width / 2, VIEWPORT_CONFIG.height / 2, 'flashlight_tint')
+        .setDisplaySize(VIEWPORT_CONFIG.width, VIEWPORT_CONFIG.height)
+        .setScrollFactor(0)
+        .setDepth(35.5)
+        .setVisible(false);
+      this.lightTintOverlay.setBlendMode?.(Phaser.BlendModes.ADD);
+    } else {
+      this.lightTintOverlay = null;
+    }
+
     this.eyeGlowGraphics = this.add.graphics().setDepth(36);
 
     // Mounted Shopping Cart sprite + Player clerk sprite centered at chunk (0, 0) open plaza (320, 320)
@@ -376,10 +414,10 @@ export class ArenaScene extends Phaser.Scene {
       });
       this.input.keyboard.on?.('keydown', () => this.unlockAudio());
       this.input.keyboard.on?.('keydown-SPACE', () => {
-        if (this.introActive) this._completeIntro(true);
+        if (this.introActive && !this.isPaused) this._completeIntro(true);
       });
       this.input.keyboard.on?.('keydown-ENTER', () => {
-        if (this.introActive) this._completeIntro(true);
+        if (this.introActive && !this.isPaused) this._completeIntro(true);
       });
     } else {
       this.keys = null;
@@ -477,6 +515,9 @@ export class ArenaScene extends Phaser.Scene {
     this.weaponMountSprites.clear();
     if (this.textures?.exists?.('flashlight_mask')) {
       this.textures.remove('flashlight_mask');
+    }
+    if (this.textures?.exists?.('flashlight_tint')) {
+      this.textures.remove('flashlight_tint');
     }
     this._cleanupListeners();
     this._clearAllChunks();
@@ -653,6 +694,33 @@ export class ArenaScene extends Phaser.Scene {
       }
     }
 
+    // Atmospheric emergency exit & aisle ceiling lights per chunk (raycasted during blackout)
+    const accentRgb =
+      this.floorId === 'cold_storage'
+        ? [56, 189, 248]
+        : this.floorId === 'stockroom'
+          ? [245, 158, 11]
+          : this.floorId === 'deli_bakery'
+            ? [251, 113, 133]
+            : [239, 68, 68];
+
+    const emergencyLights = [
+      {
+        x: chunk.worldX + 320,
+        y: chunk.worldY + 38,
+        rgb: [239, 68, 68],
+        radius: 175,
+        phase: (chunk.cx * 1.7 + chunk.cy * 2.3) % (Math.PI * 2),
+      },
+      {
+        x: chunk.worldX + 38,
+        y: chunk.worldY + 320,
+        rgb: accentRgb,
+        radius: 165,
+        phase: (chunk.cx * 2.9 + chunk.cy * 1.1) % (Math.PI * 2),
+      },
+    ];
+
     return {
       cx: chunk.cx,
       cy: chunk.cy,
@@ -664,6 +732,7 @@ export class ArenaScene extends Phaser.Scene {
       shadowRects,
       obstacleSprites,
       decorLabels,
+      emergencyLights,
     };
   }
 
@@ -750,11 +819,15 @@ export class ArenaScene extends Phaser.Scene {
     bind(EVENTS.DRAFT_OPENED, () => this._handleDraftOpened());
     bind(EVENTS.DRAFT_RESOLVED, (payload) => this._handleDraftResolved(payload));
     bind(EVENTS.SHOP_OPENED, () => this._handlePauseState());
+    bind(EVENTS.RUN_PAUSED, (payload) => this._handleRunPaused(payload));
+    bind(EVENTS.RUN_RESUMED, (payload) => this._handleRunResumed(payload));
     bind(EVENTS.RUN_ENDED, (payload) => this._handleRunEnded(payload));
     bind(EVENTS.RESET_TO_TITLE, () => this._handleResetToTitle());
     bind(EVENTS.PLAYER_STATS_UPDATED, (payload) => this._handlePlayerStatsUpdated(payload));
     bind(EVENTS.SFX_TOGGLE, (payload) => this._handleSfxToggle(payload));
     bind(EVENTS.BGM_TOGGLE, (payload) => this._handleBgmToggle(payload));
+    bind(EVENTS.SFX_VOLUME_CHANGED, (payload) => this._handleSfxVolumeChanged(payload));
+    bind(EVENTS.BGM_VOLUME_CHANGED, (payload) => this._handleBgmVolumeChanged(payload));
     bind(EVENTS.UI_SFX, (payload) => {
       this.unlockAudio();
       this.sfx.playUi(payload?.kind);
@@ -1040,6 +1113,10 @@ export class ArenaScene extends Phaser.Scene {
         0
     );
 
+    const hpRegenPerSec = Number(
+      candidate.hpRegenPerSec ?? this.playerStats.hpRegenPerSec ?? 0
+    );
+
     return {
       hp: Math.min(maxHp, Math.max(0, hp)),
       maxHp,
@@ -1047,6 +1124,7 @@ export class ArenaScene extends Phaser.Scene {
       damageMultiplier: Number.isFinite(damageMultiplier) && damageMultiplier > 0 ? damageMultiplier : 1,
       cooldownMultiplier: Number.isFinite(cooldownMultiplier) && cooldownMultiplier > 0 ? cooldownMultiplier : 1,
       knockbackMultiplier: Number.isFinite(knockbackMultiplier) && knockbackMultiplier > 0 ? knockbackMultiplier : 1,
+      hpRegenPerSec: Number.isFinite(hpRegenPerSec) && hpRegenPerSec > 0 ? hpRegenPerSec : 0,
       clearanceShockwaveStacks: Math.max(0, clearanceShockwaveStacks),
       weapons,
     };
@@ -1061,6 +1139,11 @@ export class ArenaScene extends Phaser.Scene {
     this.unlockAudio();
     this._clearCombatEntities();
     this._destroyIntroSpeech();
+    this.isPaused = false;
+    this.pausedFromPhase = null;
+    this._regenAccum = 0;
+    this.tweens?.resumeAll?.();
+    this.bgm.setDuck(false);
 
     this.runSeed =
       payload?.seed ??
@@ -1073,7 +1156,7 @@ export class ArenaScene extends Phaser.Scene {
     this.waveNumber = 1;
     this.waveTimeRemaining = 0;
     this.tickEmitAccumMs = 0;
-    this.spawnTimerMs = 450;
+    this.spawnTimerMs = 400;
     this.invulnTimerMs = 0;
     this.playerHitFlashMs = 0;
     this.playerChillMs = 0;
@@ -1094,20 +1177,15 @@ export class ArenaScene extends Phaser.Scene {
       can_launcher: 0,
     };
 
-    if (payload?.starterWeaponId) {
-      this.playerStats = {
-        hp: PLAYER_BASE_STATS.maxHp,
-        maxHp: PLAYER_BASE_STATS.maxHp,
-        moveSpeed: PLAYER_BASE_STATS.moveSpeed,
-        damageMultiplier: 1,
-        cooldownMultiplier: 1,
-        knockbackMultiplier: 1,
-        clearanceShockwaveStacks: 0,
+    if (payload?.playerState) {
+      this._syncPlayerStats(payload.playerState);
+    } else if (payload?.starterWeaponId) {
+      this._syncPlayerStats({
+        ...(this.runState?.getPlayerCombatStats?.() || {}),
         weapons: [{ id: payload.starterWeaponId, tier: 1, rarity: 'common' }],
-      };
-      this._syncPlayerVisuals();
+      });
     } else {
-      this._syncPlayerStats(payload?.playerState || null);
+      this._syncPlayerStats(null);
     }
 
     this._rebuildWorldAtSpawn(this.floorId, 1, this.runSeed);
@@ -1297,7 +1375,75 @@ export class ArenaScene extends Phaser.Scene {
     this._renderShadows();
   }
 
+  _handleRunPaused(payload = {}) {
+    if (this.isPaused) return;
+    this.isPaused = true;
+    this.pausedFromPhase = payload?.fromPhase || (this.introActive ? 'intro' : 'combat');
+    this.combatActive = false;
+    this.sfx.setAmbientActive(false);
+    this.physics.world.pause();
+    this.tweens?.pauseAll?.();
+    this.input?.keyboard?.resetKeys?.();
+    this.bgm.setDuck(true);
+
+    this._freezeMovingBody(this.player);
+    this.player?.setVelocity?.(0, 0);
+    for (const enemy of this._getLivingEnemies()) {
+      this._freezeMovingBody(enemy);
+    }
+    if (this.activeBoss?.active && !this.activeBoss.isDead) {
+      this._freezeMovingBody(this.activeBoss);
+    }
+    for (const proj of this.projectiles?.getChildren?.() || []) {
+      if (proj.active) this._freezeMovingBody(proj);
+    }
+    for (const bp of this.bossProjectiles?.getChildren?.() || []) {
+      if (bp.active) this._freezeMovingBody(bp);
+    }
+    this._renderShadows();
+  }
+
+  _handleRunResumed(payload = {}) {
+    if (!this.isPaused) return;
+    this.isPaused = false;
+    const toPhase = payload?.toPhase || this.pausedFromPhase || 'combat';
+    this.pausedFromPhase = null;
+    this.tweens?.resumeAll?.();
+    this.bgm.setDuck(false);
+    this.input?.keyboard?.resetKeys?.();
+
+    if (toPhase === 'combat') {
+      for (const enemy of this._getLivingEnemies()) {
+        this._restoreMovingBody(enemy);
+      }
+      if (this.activeBoss?.active && !this.activeBoss.isDead) {
+        this._restoreMovingBody(this.activeBoss);
+      }
+      for (const proj of this.projectiles?.getChildren?.() || []) {
+        if (proj.active) this._restoreMovingBody(proj);
+      }
+      for (const bp of this.bossProjectiles?.getChildren?.() || []) {
+        if (bp.active) this._restoreMovingBody(bp);
+      }
+      this._restoreMovingBody(this.player);
+      this.combatActive = true;
+      this.physics.world.resume();
+      this.sfx.setAmbientActive(true);
+      this.bgm.setMode(this.activeBoss?.active && !this.activeBoss.isDead ? 'boss' : 'combat');
+    } else if (toPhase === 'intro') {
+      this.combatActive = false;
+      this.physics.world.resume();
+    } else {
+      this.combatActive = false;
+    }
+  }
+
   _handleRunEnded(payload = {}) {
+    this.isPaused = false;
+    this.pausedFromPhase = null;
+    this._regenAccum = 0;
+    this.tweens?.resumeAll?.();
+    this.bgm.setDuck(false);
     this.introActive = false;
     this._destroyIntroSpeech();
     this._handlePauseState();
@@ -1313,6 +1459,11 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   _handleResetToTitle() {
+    this.isPaused = false;
+    this.pausedFromPhase = null;
+    this._regenAccum = 0;
+    this.tweens?.resumeAll?.();
+    this.bgm.setDuck(false);
     this.introActive = false;
     this.introElapsedMs = 0;
     this._destroyIntroSpeech();
@@ -1385,6 +1536,21 @@ export class ArenaScene extends Phaser.Scene {
       this.bgmMuted = !this.bgmMuted;
     }
     this.bgm.setMuted(this.bgmMuted);
+    if (!this.bgmMuted) {
+      this.unlockAudio();
+    }
+  }
+
+  _handleSfxVolumeChanged(payload) {
+    if (typeof payload?.volume === 'number') {
+      this.sfx.setVolume(payload.volume);
+    }
+  }
+
+  _handleBgmVolumeChanged(payload) {
+    if (typeof payload?.volume === 'number') {
+      this.bgm.setVolume(payload.volume);
+    }
   }
 
   // --- Intro Sequence Choreography ---
@@ -1427,14 +1593,15 @@ export class ArenaScene extends Phaser.Scene {
   _spawnIntroStarterEnemies() {
     const px = SPAWN_PLAZA_CENTER.x;
     const py = SPAWN_PLAZA_CENTER.y;
-    const angles = [0.38, 2.15, 3.82, 5.45];
+    const diff = this._getDifficultyParams();
+    const angles = [0.35, 1.65, 2.95, 4.2, 5.45];
     for (let i = 0; i < angles.length; i += 1) {
       const ang = angles[i];
-      const dist = 250 + (i % 2) * 45;
+      const dist = 245 + (i % 2) * 45;
       const candX = px + Math.cos(ang) * dist;
       const candY = py + Math.sin(ang) * dist;
       const openPt = findNearestOpenPoint(this.loadedChunks, candX, candY, 18);
-      this._spawnEnemy('expired_can', openPt.x, openPt.y, 1.0);
+      this._spawnEnemy('expired_can', openPt.x, openPt.y, diff);
     }
   }
 
@@ -1584,7 +1751,10 @@ export class ArenaScene extends Phaser.Scene {
   // --- Main Update Loop ---
 
   update(_time, delta) {
+    if (this.isPaused) return;
+
     const clampedDeltaMs = Math.min(Math.max(delta || 0, 0), 100);
+    this.lightPhaseSec += clampedDeltaMs / 1000;
 
     if (this.introActive) {
       this._updateIntroSequence(clampedDeltaMs);
@@ -1606,6 +1776,28 @@ export class ArenaScene extends Phaser.Scene {
     this.combatTimeElapsed += dtSec;
     if (this.shelfThudCooldownMs > 0) {
       this.shelfThudCooldownMs = Math.max(0, this.shelfThudCooldownMs - deltaMs);
+    }
+
+    if (
+      this.playerStats.hpRegenPerSec > 0 &&
+      this.playerStats.hp > 0 &&
+      this.playerStats.hp < this.playerStats.maxHp
+    ) {
+      this._regenAccum += this.playerStats.hpRegenPerSec * dtSec;
+      if (this._regenAccum >= 1) {
+        const healAmt = Math.floor(this._regenAccum);
+        this._regenAccum -= healAmt;
+        if (this.runState?.healPlayer) {
+          this.runState.healPlayer(healAmt);
+        } else {
+          this.playerStats.hp = Math.min(this.playerStats.maxHp, this.playerStats.hp + healAmt);
+        }
+        if (this.player) {
+          this._spawnFloatingText(this.player.x, this.player.y - 22, `+${healAmt}`, '#22c55e');
+        }
+      }
+    } else {
+      this._regenAccum = 0;
     }
 
     this._updatePlayerMovement(deltaMs);
@@ -1836,11 +2028,18 @@ export class ArenaScene extends Phaser.Scene {
     return findNearestOpenPoint(this.loadedChunks, altX, altY, clearanceRadius);
   }
 
+  _getDifficultyParams() {
+    if (this.runState?.getDifficultyParams) {
+      return this.runState.getDifficultyParams(this.combatTimeElapsed);
+    }
+    return getDifficultyParams(this.combatTimeElapsed);
+  }
+
   _updateSpawning(deltaMs) {
     this.spawnTimerMs -= deltaMs;
     if (this.spawnTimerMs > 0) return;
 
-    const diff = getDifficultyParams(this.combatTimeElapsed);
+    const diff = this._getDifficultyParams();
     this.spawnTimerMs = diff.spawnIntervalMs;
 
     const living = this._getLivingEnemies();
@@ -1851,7 +2050,7 @@ export class ArenaScene extends Phaser.Scene {
       const type = this._pickWeightedEnemyType(diff.weights);
       const def = ENEMIES[type];
       const sp = this._findFrontierSpawnPoint((def?.radius || 14) + 6, 340, 540);
-      this._spawnEnemy(type, sp.x, sp.y, diff.hpScale);
+      this._spawnEnemy(type, sp.x, sp.y, diff);
     }
   }
 
@@ -1864,9 +2063,22 @@ export class ArenaScene extends Phaser.Scene {
     return 'frozen_meal';
   }
 
-  _spawnEnemy(type, x, y, hpScale = 1.0) {
+  _spawnEnemy(type, x, y, scaleOrDiff = 1.0) {
     const def = ENEMIES[type];
     if (!def) return null;
+
+    const hpScale =
+      typeof scaleOrDiff === 'object' && scaleOrDiff !== null
+        ? Number(scaleOrDiff.hpScale ?? 1.0)
+        : Number(scaleOrDiff || 1.0);
+    const speedScale =
+      typeof scaleOrDiff === 'object' && scaleOrDiff !== null
+        ? Number(scaleOrDiff.speedScale ?? 1.0)
+        : 1.0;
+    const damageScale =
+      typeof scaleOrDiff === 'object' && scaleOrDiff !== null
+        ? Number(scaleOrDiff.damageScale ?? 1.0)
+        : 1.0;
 
     const texKey = ENEMY_TEXTURES[type] || 'enemy_expired_can';
     const targetSize = ENEMY_DISPLAY_SIZE[type] || def.radius * 2;
@@ -1888,9 +2100,14 @@ export class ArenaScene extends Phaser.Scene {
     sprite.enemyType = type;
     sprite.hp = scaledHp;
     sprite.maxHp = scaledHp;
-    sprite.baseSpeed = def.speed;
+    sprite.baseSpeed = Math.round(def.speed * speedScale);
+    if (def.chargeSpeed) {
+      sprite.chargeSpeed = Math.round(
+        def.chargeSpeed * Math.min(1.22, 1 + (speedScale - 1) * 0.6)
+      );
+    }
     sprite.radius = def.radius;
-    sprite.damage = def.damage;
+    sprite.damage = Math.max(1, Math.round(def.damage * damageScale));
     sprite.credits = def.credits;
     sprite.xp = def.xp ?? 8;
     sprite.knockbackResist = def.knockbackResist;
@@ -1982,8 +2199,9 @@ export class ArenaScene extends Phaser.Scene {
     boss.body.setCircle(unscaledR, texW / 2 - unscaledR, texH / 2 - unscaledR);
     boss.body.updateFromGameObject?.();
 
+    const diff = this._getDifficultyParams();
     const cycleScale = 1 + Math.floor(Math.max(0, this.bossesSpawned - 1) / MINI_BOSS_ORDER.length) * 0.35;
-    const maxHp = Math.round(def.hp * cycleScale);
+    const maxHp = Math.round(def.hp * cycleScale * (diff.bossHpScale || 1));
 
     boss.isBoss = true;
     boss.isDead = false;
@@ -1993,9 +2211,12 @@ export class ArenaScene extends Phaser.Scene {
     boss.attackStyle = def.attackStyle;
     boss.hp = maxHp;
     boss.maxHp = maxHp;
-    boss.baseSpeed = def.speed;
+    boss.baseSpeed = Math.round(
+      def.speed * Math.min(1.25, 1 + ((diff.speedScale || 1) - 1) * 0.65)
+    );
     boss.radius = def.radius;
-    boss.damage = def.damage;
+    boss.damage = Math.max(1, Math.round(def.damage * Math.min(1.38, diff.damageScale || 1)));
+    boss.damageScale = Math.min(1.38, diff.damageScale || 1);
     boss.credits = def.credits;
     boss.xp = def.xp;
     boss.knockbackResist = def.knockbackResist;
@@ -2124,7 +2345,8 @@ export class ArenaScene extends Phaser.Scene {
         this.sfx.playSodaCharge(boss.x, px);
         return;
       }
-      const chaseSpeed = dist > 460 ? def.speed * 1.4 : def.speed;
+      const base = boss.baseSpeed || def.speed;
+      const chaseSpeed = dist > 460 ? base * 1.4 : base;
       this._steerTowardPlayer(boss, deltaMs, px, py, chaseSpeed);
       boss.setFlipX(px < boss.x);
       return;
@@ -2185,7 +2407,8 @@ export class ArenaScene extends Phaser.Scene {
         this.sfx.playSodaCharge(boss.x, px);
         return;
       }
-      const chaseSpeed = dist > 460 ? def.speed * 1.4 : def.speed;
+      const base = boss.baseSpeed || def.speed;
+      const chaseSpeed = dist > 460 ? base * 1.4 : base;
       this._steerTowardPlayer(boss, deltaMs, px, py, chaseSpeed);
       boss.setFlipX(px < boss.x);
       return;
@@ -2215,7 +2438,8 @@ export class ArenaScene extends Phaser.Scene {
         this.sfx.playEnemyHit('frozen_meal', boss.x, px);
         return;
       }
-      const chaseSpeed = dist > 460 ? def.speed * 1.4 : def.speed;
+      const base = boss.baseSpeed || def.speed;
+      const chaseSpeed = dist > 460 ? base * 1.4 : base;
       this._steerTowardPlayer(boss, deltaMs, px, py, chaseSpeed);
       boss.setFlipX(px < boss.x);
       return;
@@ -2241,7 +2465,7 @@ export class ArenaScene extends Phaser.Scene {
         this._fireBossNova(boss, def, 'boss_frost_shard', true);
         if (dist <= 165 && this.invulnTimerMs <= 0) {
           this.playerChillMs = 1200;
-          this._applyPlayerDamage(def.projectileDamage);
+          this._applyPlayerDamage(Math.round(def.projectileDamage * (boss.damageScale || 1)));
         }
         boss.aiState = 'approach';
         boss.attackCooldownMs = def.attackIntervalMs;
@@ -2252,7 +2476,7 @@ export class ArenaScene extends Phaser.Scene {
   _fireBossNova(boss, def, textureKey, appliesChill) {
     const count = def.novaCount || 8;
     const speed = def.projectileSpeed || 250;
-    const damage = def.projectileDamage || 14;
+    const damage = Math.round((def.projectileDamage || 14) * (boss.damageScale || 1));
     const baseAngle = boss.chargeAngle || 0;
 
     for (let i = 0; i < count; i += 1) {
@@ -3617,7 +3841,7 @@ export class ArenaScene extends Phaser.Scene {
         this.sfx.playSodaCharge(enemy.x, this.player?.x);
         return;
       }
-      this._steerTowardPlayer(enemy, deltaMs, px, py, def.speed);
+      this._steerTowardPlayer(enemy, deltaMs, px, py, enemy.baseSpeed || def.speed);
       enemy.setRotation(Math.sin(this.combatTimeElapsed * 8.5 + enemy.wobblePhase) * 0.08);
       if (Math.abs(px - enemy.x) > 10) {
         enemy.setFlipX(px < enemy.x);
@@ -3652,9 +3876,10 @@ export class ArenaScene extends Phaser.Scene {
 
     if (enemy.aiState === 'charge') {
       enemy.aiTimerMs -= deltaMs;
+      const chargeSpeed = enemy.chargeSpeed || def.chargeSpeed;
       enemy.setVelocity(
-        Math.cos(enemy.chargeAngle) * def.chargeSpeed,
-        Math.sin(enemy.chargeAngle) * def.chargeSpeed
+        Math.cos(enemy.chargeAngle) * chargeSpeed,
+        Math.sin(enemy.chargeAngle) * chargeSpeed
       );
       enemy.setRotation(Math.cos(enemy.chargeAngle) * 0.14);
 
@@ -4100,27 +4325,52 @@ export class ArenaScene extends Phaser.Scene {
     this._renderPortalVisuals();
   }
 
+  _traceRaycastPoly(ctx, poly, toSX, toSY, includeOrigin = true) {
+    if (!poly || !poly.points || poly.points.length < 2) return false;
+    ctx.beginPath();
+    if (includeOrigin) {
+      ctx.moveTo(toSX(poly.origin.x), toSY(poly.origin.y));
+      for (let i = 0; i < poly.points.length; i += 1) {
+        const pt = poly.points[i];
+        ctx.lineTo(toSX(pt.x), toSY(pt.y));
+      }
+    } else {
+      const first = poly.points[0];
+      ctx.moveTo(toSX(first.x), toSY(first.y));
+      for (let i = 1; i < poly.points.length; i += 1) {
+        const pt = poly.points[i];
+        ctx.lineTo(toSX(pt.x), toSY(pt.y));
+      }
+    }
+    ctx.closePath();
+    return true;
+  }
+
   _renderDarknessOverlay() {
     if (!this.darknessOverlay || !this.darknessCanvasTex) return;
     if (this.darknessAlpha <= 0.01) {
       this.darknessOverlay.setVisible(false);
+      this.lightTintOverlay?.setVisible(false);
       return;
     }
 
     this.darknessOverlay.setVisible(true);
+    this.lightTintOverlay?.setVisible(true);
+
     const ctx = this.darknessCanvasTex.getContext?.();
     if (!ctx) return;
+    const tintCtx = this.lightTintCanvasTex?.getContext?.() || null;
 
     const cam = this.cameras?.main;
     const zoom = cam?.zoom || 1;
     // Compensate for Phaser's camera zoom transform on scrollFactor(0) overlays
-    this.darknessOverlay.setDisplaySize(
-      VIEWPORT_CONFIG.width / zoom,
-      VIEWPORT_CONFIG.height / zoom
-    );
+    const dispW = VIEWPORT_CONFIG.width / zoom;
+    const dispH = VIEWPORT_CONFIG.height / zoom;
+    this.darknessOverlay.setDisplaySize(dispW, dispH);
+    this.lightTintOverlay?.setDisplaySize(dispW, dispH);
 
-    const viewW = VIEWPORT_CONFIG.width / zoom;
-    const viewH = VIEWPORT_CONFIG.height / zoom;
+    const viewW = dispW;
+    const viewH = dispH;
     const useWorldView =
       cam?.worldView &&
       cam.worldView.width > 0 &&
@@ -4132,17 +4382,25 @@ export class ArenaScene extends Phaser.Scene {
     const viewY = useWorldView
       ? cam.worldView.y
       : (cam?.scrollY ?? 0) + VIEWPORT_CONFIG.height * 0.5 - viewH * 0.5;
+    const viewCenterX = viewX + viewW * 0.5;
+    const viewCenterY = viewY + viewH * 0.5;
 
     const W = FLASHLIGHT_MASK_W;
     const H = FLASHLIGHT_MASK_H;
     const toSX = (wx) => ((wx - viewX) / viewW) * W;
     const toSY = (wy) => ((wy - viewY) / viewH) * H;
     const scaleFactor = W / viewW;
+    const tintStrength = Math.min(1, this.darknessAlpha / 0.85);
 
     ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = `rgba(5, 9, 19, ${Math.max(0, Math.min(1, this.darknessAlpha))})`;
+    ctx.fillStyle = `rgba(4, 6, 16, ${Math.max(0, Math.min(1, this.darknessAlpha))})`;
     ctx.fillRect(0, 0, W, H);
+
+    if (tintCtx) {
+      tintCtx.globalCompositeOperation = 'source-over';
+      tintCtx.clearRect(0, 0, W, H);
+    }
 
     ctx.globalCompositeOperation = 'destination-out';
 
@@ -4150,90 +4408,288 @@ export class ArenaScene extends Phaser.Scene {
     const py = this.player?.y ?? SPAWN_PLAZA_CENTER.y;
     const psx = toSX(px);
     const psy = toSY(py);
+    const obstacles = this._activeObstacles;
 
-    // Personal warm halo around player (88px in half-res space)
-    const haloGrad = ctx.createRadialGradient(psx, psy, 22, psx, psy, 88);
-    haloGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
-    haloGrad.addColorStop(0.45, 'rgba(0, 0, 0, 0.88)');
-    haloGrad.addColorStop(0.76, 'rgba(0, 0, 0, 0.36)');
-    haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = haloGrad;
-    ctx.beginPath();
-    ctx.arc(psx, psy, 88, 0, Math.PI * 2);
-    ctx.fill();
+    // 1. Raycasted 360° personal visibility aura around player (stops cleanly at shelf walls)
+    const auraWorldR = 112;
+    const auraScreenR = auraWorldR * scaleFactor;
+    const auraPoly = computeRaycastCircle(px, py, auraWorldR, obstacles, {
+      revealDepthPx: 8,
+      arcSteps: 28,
+    });
 
-    // Feathered Flashlight Cone (~34° half-angle, 250px half-res length)
+    ctx.save();
+    if (this._traceRaycastPoly(ctx, auraPoly, toSX, toSY, false)) {
+      ctx.clip();
+      const auraGrad = ctx.createRadialGradient(
+        psx,
+        psy,
+        auraScreenR * 0.2,
+        psx,
+        psy,
+        auraScreenR
+      );
+      auraGrad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+      auraGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0.82)');
+      auraGrad.addColorStop(0.82, 'rgba(0, 0, 0, 0.28)');
+      auraGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = auraGrad;
+      ctx.beginPath();
+      ctx.arc(psx, psy, auraScreenR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    if (tintCtx) {
+      tintCtx.save();
+      if (this._traceRaycastPoly(tintCtx, auraPoly, toSX, toSY, false)) {
+        tintCtx.clip();
+        const auraTint = tintCtx.createRadialGradient(psx, psy, 6, psx, psy, auraScreenR);
+        auraTint.addColorStop(0, `rgba(255, 234, 195, ${0.15 * tintStrength})`);
+        auraTint.addColorStop(0.6, `rgba(255, 212, 155, ${0.06 * tintStrength})`);
+        auraTint.addColorStop(1, 'rgba(255, 212, 155, 0)');
+        tintCtx.fillStyle = auraTint;
+        tintCtx.beginPath();
+        tintCtx.arc(psx, psy, auraScreenR, 0, Math.PI * 2);
+        tintCtx.fill();
+      }
+      tintCtx.restore();
+    }
+
+    // 2. Raycasted Directional Flashlight Cone (crisp wall shadows + warm volumetric beam)
     if (this.flashlightOn) {
-      const coneLen = 250;
+      const coneWorldReach = 435;
+      const coneScreenReach = coneWorldReach * scaleFactor;
       const aim = this.aimAngle;
-      const ox = psx + Math.cos(aim) * 10;
-      const oy = psy + Math.sin(aim) * 10;
+      const halfCone = 0.56;
+      const conePoly = computeRaycastCone(px, py, aim, halfCone, coneWorldReach, obstacles, {
+        revealDepthPx: 10,
+        arcSteps: 28,
+      });
 
-      for (const [halfRad, maxAlpha, reach] of [
-        [0.64, 0.42, coneLen],
-        [0.54, 0.94, coneLen],
-        [0.34, 1.0, coneLen * 0.94],
-      ]) {
-        const grad = ctx.createRadialGradient(ox, oy, 12, ox, oy, reach);
-        grad.addColorStop(0, `rgba(0, 0, 0, ${maxAlpha})`);
-        grad.addColorStop(0.45, `rgba(0, 0, 0, ${maxAlpha * 0.9})`);
-        grad.addColorStop(0.78, `rgba(0, 0, 0, ${maxAlpha * 0.42})`);
-        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.moveTo(ox, oy);
-        ctx.arc(ox, oy, reach, aim - halfRad, aim + halfRad);
-        ctx.closePath();
-        ctx.fill();
+      const lampOx = toSX(px + Math.cos(aim) * 6);
+      const lampOy = toSY(py + Math.sin(aim) * 6);
+
+      ctx.save();
+      if (this._traceRaycastPoly(ctx, conePoly, toSX, toSY, true)) {
+        ctx.clip();
+        for (const [halfRad, maxAlpha, reachMult] of [
+          [halfCone, 0.72, 1.0],
+          [0.41, 0.96, 0.98],
+          [0.26, 1.0, 0.94],
+        ]) {
+          const r = coneScreenReach * reachMult;
+          const grad = ctx.createRadialGradient(lampOx, lampOy, 8, lampOx, lampOy, r);
+          grad.addColorStop(0, `rgba(0, 0, 0, ${maxAlpha})`);
+          grad.addColorStop(0.5, `rgba(0, 0, 0, ${maxAlpha * 0.9})`);
+          grad.addColorStop(0.82, `rgba(0, 0, 0, ${maxAlpha * 0.38})`);
+          grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.moveTo(lampOx, lampOy);
+          ctx.arc(lampOx, lampOy, r, aim - halfRad, aim + halfRad);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+
+      if (tintCtx) {
+        tintCtx.save();
+        if (this._traceRaycastPoly(tintCtx, conePoly, toSX, toSY, true)) {
+          tintCtx.clip();
+          const beamTint = tintCtx.createRadialGradient(
+            lampOx,
+            lampOy,
+            6,
+            lampOx,
+            lampOy,
+            coneScreenReach
+          );
+          beamTint.addColorStop(0, `rgba(255, 236, 194, ${0.28 * tintStrength})`);
+          beamTint.addColorStop(0.42, `rgba(255, 214, 148, ${0.14 * tintStrength})`);
+          beamTint.addColorStop(0.8, `rgba(251, 191, 36, ${0.05 * tintStrength})`);
+          beamTint.addColorStop(1, 'rgba(251, 191, 36, 0)');
+          tintCtx.fillStyle = beamTint;
+          tintCtx.beginPath();
+          tintCtx.moveTo(lampOx, lampOy);
+          tintCtx.arc(lampOx, lampOy, coneScreenReach, aim - halfCone, aim + halfCone);
+          tintCtx.closePath();
+          tintCtx.fill();
+        }
+        tintCtx.restore();
       }
     }
 
-    // Subtle Escalator Portal teal beacon cutout
+    // 3. Raycasted Emergency Exit & Aisle Accent Lights (deep crimson/cyan shadow pools)
+    const maxEmDist = Math.hypot(viewW, viewH) * 0.65;
+    for (const entry of this.loadedChunks.values()) {
+      for (const em of entry.emergencyLights || []) {
+        if (
+          Math.abs(em.x - viewCenterX) > maxEmDist ||
+          Math.abs(em.y - viewCenterY) > maxEmDist
+        ) {
+          continue;
+        }
+        const pulse = 0.82 + 0.18 * Math.sin(this.lightPhaseSec * 2.6 + em.phase);
+        const emPoly = computeRaycastCircle(em.x, em.y, em.radius, obstacles, {
+          revealDepthPx: 8,
+          arcSteps: 22,
+        });
+        const esx = toSX(em.x);
+        const esy = toSY(em.y);
+        const esr = em.radius * scaleFactor;
+
+        ctx.save();
+        if (this._traceRaycastPoly(ctx, emPoly, toSX, toSY, false)) {
+          ctx.clip();
+          const emGrad = ctx.createRadialGradient(esx, esy, 4, esx, esy, esr);
+          emGrad.addColorStop(0, `rgba(0, 0, 0, ${0.58 * pulse})`);
+          emGrad.addColorStop(0.52, `rgba(0, 0, 0, ${0.26 * pulse})`);
+          emGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = emGrad;
+          ctx.beginPath();
+          ctx.arc(esx, esy, esr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        if (tintCtx) {
+          const [r, g, b] = em.rgb;
+          tintCtx.save();
+          if (this._traceRaycastPoly(tintCtx, emPoly, toSX, toSY, false)) {
+            tintCtx.clip();
+            const cGrad = tintCtx.createRadialGradient(esx, esy, 2, esx, esy, esr);
+            cGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${0.38 * pulse * tintStrength})`);
+            cGrad.addColorStop(0.5, `rgba(${r}, ${g}, ${b}, ${0.16 * pulse * tintStrength})`);
+            cGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+            tintCtx.fillStyle = cGrad;
+            tintCtx.beginPath();
+            tintCtx.arc(esx, esy, esr, 0, Math.PI * 2);
+            tintCtx.fill();
+          }
+          tintCtx.restore();
+        }
+      }
+    }
+
+    // 4. Raycasted Escalator Portal cyan beacon cutout
     if (this.activePortal) {
+      const portalWorldR = 130;
       const prx = toSX(this.activePortal.x);
       const pry = toSY(this.activePortal.y);
-      const portalGrad = ctx.createRadialGradient(prx, pry, 10, prx, pry, 65);
-      portalGrad.addColorStop(0, 'rgba(0, 0, 0, 0.92)');
-      portalGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.45)');
-      portalGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = portalGrad;
-      ctx.beginPath();
-      ctx.arc(prx, pry, 65, 0, Math.PI * 2);
-      ctx.fill();
+      const prr = portalWorldR * scaleFactor;
+      const portalPoly = computeRaycastCircle(
+        this.activePortal.x,
+        this.activePortal.y,
+        portalWorldR,
+        obstacles,
+        { revealDepthPx: 8, arcSteps: 22 }
+      );
+
+      ctx.save();
+      if (this._traceRaycastPoly(ctx, portalPoly, toSX, toSY, false)) {
+        ctx.clip();
+        const portalGrad = ctx.createRadialGradient(prx, pry, 10, prx, pry, prr);
+        portalGrad.addColorStop(0, 'rgba(0, 0, 0, 0.94)');
+        portalGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.45)');
+        portalGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = portalGrad;
+        ctx.beginPath();
+        ctx.arc(prx, pry, prr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      if (tintCtx) {
+        tintCtx.save();
+        if (this._traceRaycastPoly(tintCtx, portalPoly, toSX, toSY, false)) {
+          tintCtx.clip();
+          const pTint = tintCtx.createRadialGradient(prx, pry, 6, prx, pry, prr);
+          pTint.addColorStop(0, `rgba(56, 189, 248, ${0.34 * tintStrength})`);
+          pTint.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          tintCtx.fillStyle = pTint;
+          tintCtx.beginPath();
+          tintCtx.arc(prx, pry, prr, 0, Math.PI * 2);
+          tintCtx.fill();
+        }
+        tintCtx.restore();
+      }
     }
 
-    // Subtle Mini-Boss eerie cutout
+    // 5. Raycasted Mini-Boss eerie aura cutout
     if (this.activeBoss?.active && !this.activeBoss.isDead) {
+      const bossWorldR = 96;
       const brx = toSX(this.activeBoss.x);
       const bry = toSY(this.activeBoss.y);
-      const bossGrad = ctx.createRadialGradient(brx, bry, 8, brx, bry, 45);
-      bossGrad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
-      bossGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.3)');
-      bossGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = bossGrad;
-      ctx.beginPath();
-      ctx.arc(brx, bry, 45, 0, Math.PI * 2);
-      ctx.fill();
+      const brr = bossWorldR * scaleFactor;
+      const bossPoly = computeRaycastCircle(
+        this.activeBoss.x,
+        this.activeBoss.y,
+        bossWorldR,
+        obstacles,
+        { revealDepthPx: 8, arcSteps: 20 }
+      );
+
+      ctx.save();
+      if (this._traceRaycastPoly(ctx, bossPoly, toSX, toSY, false)) {
+        ctx.clip();
+        const bossGrad = ctx.createRadialGradient(brx, bry, 8, brx, bry, brr);
+        bossGrad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+        bossGrad.addColorStop(0.55, 'rgba(0, 0, 0, 0.28)');
+        bossGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = bossGrad;
+        ctx.beginPath();
+        ctx.arc(brx, bry, brr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
-    // Dynamic weapon/explosion light flashes
+    // 6. Raycasted dynamic weapon/explosion light flashes
     for (const flash of this.lightFlashes) {
       const fx = toSX(flash.x);
       const fy = toSY(flash.y);
-      const fr = Math.max(12, flash.radius * scaleFactor);
+      const fr = Math.max(14, flash.radius * scaleFactor);
       const ratio = Math.max(0, flash.ttlMs / flash.maxTtlMs);
-      const fGrad = ctx.createRadialGradient(fx, fy, 4, fx, fy, fr);
-      fGrad.addColorStop(0, `rgba(0, 0, 0, ${0.9 * ratio})`);
-      fGrad.addColorStop(0.55, `rgba(0, 0, 0, ${0.42 * ratio})`);
-      fGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = fGrad;
-      ctx.beginPath();
-      ctx.arc(fx, fy, fr, 0, Math.PI * 2);
-      ctx.fill();
+      const flashPoly = computeRaycastCircle(flash.x, flash.y, flash.radius, obstacles, {
+        revealDepthPx: 8,
+        arcSteps: 18,
+      });
+
+      ctx.save();
+      if (this._traceRaycastPoly(ctx, flashPoly, toSX, toSY, false)) {
+        ctx.clip();
+        const fGrad = ctx.createRadialGradient(fx, fy, 4, fx, fy, fr);
+        fGrad.addColorStop(0, `rgba(0, 0, 0, ${0.9 * ratio})`);
+        fGrad.addColorStop(0.55, `rgba(0, 0, 0, ${0.42 * ratio})`);
+        fGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = fGrad;
+        ctx.beginPath();
+        ctx.arc(fx, fy, fr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      if (tintCtx) {
+        tintCtx.save();
+        if (this._traceRaycastPoly(tintCtx, flashPoly, toSX, toSY, false)) {
+          tintCtx.clip();
+          const ftGrad = tintCtx.createRadialGradient(fx, fy, 4, fx, fy, fr);
+          ftGrad.addColorStop(0, `rgba(253, 224, 71, ${0.32 * ratio * tintStrength})`);
+          ftGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+          tintCtx.fillStyle = ftGrad;
+          tintCtx.beginPath();
+          tintCtx.arc(fx, fy, fr, 0, Math.PI * 2);
+          tintCtx.fill();
+        }
+        tintCtx.restore();
+      }
     }
 
     ctx.globalCompositeOperation = 'source-over';
     this.darknessCanvasTex.refresh?.();
+    this.lightTintCanvasTex?.refresh?.();
   }
 
   _renderEnemyEyeGlows() {
@@ -4409,12 +4865,14 @@ export class ArenaScene extends Phaser.Scene {
       spriteKeys,
       realSpritesLoaded: spriteKeys.length,
       combatActive: this.combatActive,
+      isPaused: this.isPaused,
       introActive: this.introActive,
       introElapsedMs: this.introElapsedMs,
       flashlightOn: this.flashlightOn,
       darknessAlpha: Number(this.darknessAlpha.toFixed(2)),
       aimAngle: this.aimAngle,
       bgmMuted: this.bgm.isMuted(),
+      bgmVolume: this.bgm.getVolume(),
       combatTimeElapsed: this.combatTimeElapsed,
       floorId: this.floorId,
       floorNumber: this.floorNumber,
@@ -4500,8 +4958,8 @@ export class ArenaScene extends Phaser.Scene {
 
   debugSpawnEnemy(type, x, y) {
     if (!this.combatActive) return null;
-    const diff = getDifficultyParams(this.combatTimeElapsed);
-    return this._spawnEnemy(type, x, y, diff.hpScale);
+    const diff = this._getDifficultyParams();
+    return this._spawnEnemy(type, x, y, diff);
   }
 
   debugSpawnBoss(bossId = 'boss_pallet_golem') {
