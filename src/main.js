@@ -2,6 +2,7 @@ import './ui/styles.css';
 import { createGame } from './game/createGame.js';
 import { EVENTS, EventBus } from './state/events.js';
 import { RunState } from './state/runState.js';
+import { DebugSidebar } from './ui/DebugSidebar.js';
 import { EndScreen } from './ui/EndScreen.js';
 import { HudOverlay } from './ui/HudOverlay.js';
 import { PauseOverlay } from './ui/PauseOverlay.js';
@@ -11,6 +12,7 @@ import { TitleScreen } from './ui/TitleScreen.js';
 const gameContainer = document.getElementById('game-container');
 const hudRoot = document.getElementById('hud-root');
 const overlayRoot = document.getElementById('overlay-root');
+const debugSidebarRoot = document.getElementById('debug-sidebar-root');
 
 const bus = new EventBus();
 const runState = new RunState(bus);
@@ -28,6 +30,17 @@ const uiComponents = [
   new PauseOverlay({ root: overlayRoot, runState, bus }),
   new EndScreen({ root: overlayRoot, runState, bus }),
 ];
+
+if (debugSidebarRoot) {
+  uiComponents.push(
+    new DebugSidebar({
+      root: debugSidebarRoot,
+      runState,
+      bus,
+      getScene: () => gameHandle.getScene(),
+    })
+  );
+}
 
 function focusGameCanvas() {
   if (document.activeElement instanceof HTMLElement) {
@@ -86,4 +99,10 @@ window.__MIDNIGHT_MARKDOWN__ = {
     runState.triggerDebugDraft(source),
   debugDamagePlayer: (amount) =>
     gameHandle.getScene()?.debugDamagePlayer(amount),
+  debugSpawnChest: (isJackpot) =>
+    gameHandle.getScene()?.debugSpawnChest(isJackpot),
+  debugTriggerTimeDistortion: () =>
+    gameHandle.getScene()?.debugTriggerTimeDistortion(),
+  debugSetEerieLevel: (level) =>
+    gameHandle.getScene()?.debugSetEerieLevel(level),
 };
