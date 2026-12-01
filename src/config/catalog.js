@@ -118,11 +118,16 @@ export const DRAFT_CONFIG = {
 
 export const STARTING_CREDITS = 30;
 
+export const AUDIO_DEFAULTS = {
+  bgmVolume: 0.72,
+  sfxVolume: 0.85,
+};
+
 export const PLAYER_BASE_STATS = {
-  maxHp: 100,
-  moveSpeed: 215,
+  maxHp: 80,
+  moveSpeed: 192,
   radius: 12,
-  invulnMs: 650,
+  invulnMs: 520,
 };
 
 export const RARITY_CONFIG = {
@@ -155,7 +160,7 @@ export const INTRO_CONFIG = {
   darkPauseDurationMs: 1200,
   flashlightClickMs: 600,
   totalDurationMs: 5400,
-  darknessCombatAlpha: 0.78,
+  darknessCombatAlpha: 0.89,
 };
 
 export const WEAPON_SPRITES = {
@@ -370,10 +375,10 @@ export const ENEMIES = {
   expired_can: {
     id: 'expired_can',
     name: 'Expired Can',
-    hp: 24,
-    speed: 98,
+    hp: 26,
+    speed: 118,
     radius: 11,
-    damage: 8,
+    damage: 11,
     credits: 3,
     xp: 8,
     knockbackResist: 1.0,
@@ -381,15 +386,15 @@ export const ENEMIES = {
   spoiled_soda: {
     id: 'spoiled_soda',
     name: 'Spoiled Soda',
-    hp: 42,
-    speed: 76,
-    chargeSpeed: 340,
-    windupMs: 650,
-    chargeMs: 550,
-    recoverMs: 800,
-    triggerRange: 250,
+    hp: 48,
+    speed: 92,
+    chargeSpeed: 375,
+    windupMs: 560,
+    chargeMs: 560,
+    recoverMs: 740,
+    triggerRange: 255,
     radius: 13,
-    damage: 14,
+    damage: 17,
     credits: 6,
     xp: 14,
     knockbackResist: 0.85,
@@ -397,10 +402,10 @@ export const ENEMIES = {
   frozen_meal: {
     id: 'frozen_meal',
     name: 'Swollen Frozen Meal',
-    hp: 105,
-    speed: 46,
+    hp: 120,
+    speed: 56,
     radius: 23,
-    damage: 18,
+    damage: 22,
     credits: 10,
     xp: 22,
     knockbackResist: 0.55,
@@ -413,15 +418,15 @@ export const MINI_BOSSES = {
     name: 'Pallet Golem',
     tagline: 'BULK WAREHOUSE BRUTE',
     textureKey: 'boss_pallet_golem',
-    hp: 540,
-    speed: 68,
-    chargeSpeed: 295,
-    windupMs: 750,
+    hp: 560,
+    speed: 72,
+    chargeSpeed: 305,
+    windupMs: 700,
     chargeMs: 650,
-    recoverMs: 1400,
+    recoverMs: 1350,
     triggerRange: 300,
     radius: 34,
-    damage: 22,
+    damage: 24,
     credits: 45,
     xp: 55,
     knockbackResist: 0.22,
@@ -432,14 +437,14 @@ export const MINI_BOSSES = {
     name: 'Soda Baron',
     tagline: 'CARBONATED TYRANT',
     textureKey: 'boss_soda_baron',
-    hp: 680,
-    speed: 62,
+    hp: 720,
+    speed: 65,
     radius: 34,
-    damage: 20,
-    projectileDamage: 14,
-    projectileSpeed: 265,
+    damage: 22,
+    projectileDamage: 16,
+    projectileSpeed: 270,
     novaCount: 8,
-    attackIntervalMs: 2600,
+    attackIntervalMs: 2500,
     credits: 55,
     xp: 65,
     knockbackResist: 0.28,
@@ -450,14 +455,14 @@ export const MINI_BOSSES = {
     name: 'Freezer King',
     tagline: 'SUB-ZERO OVERLORD',
     textureKey: 'boss_freezer_king',
-    hp: 840,
-    speed: 58,
+    hp: 900,
+    speed: 60,
     radius: 36,
-    damage: 24,
-    projectileDamage: 16,
-    projectileSpeed: 235,
+    damage: 26,
+    projectileDamage: 18,
+    projectileSpeed: 240,
     novaCount: 10,
-    attackIntervalMs: 2400,
+    attackIntervalMs: 2300,
     credits: 70,
     xp: 80,
     knockbackResist: 0.18,
@@ -470,6 +475,234 @@ export const MINI_BOSS_ORDER = [
   'boss_soda_baron',
   'boss_freezer_king',
 ];
+
+export const META_STORAGE_KEY = 'midnight_markdown_meta_v1';
+
+export const META_UPGRADES = {
+  iron_apron: {
+    id: 'iron_apron',
+    name: 'Kevlar Work Apron',
+    badge: 'VITALITY',
+    maxRank: 5,
+    costs: [6, 12, 20, 30, 44],
+    maxHpPerRank: 14,
+    effectLabel: '+14 Max HP per rank',
+    description: 'Reinforced department apron raises starting and maximum health.',
+  },
+  non_slip_treads: {
+    id: 'non_slip_treads',
+    name: 'Non-Slip Treads',
+    badge: 'AGILITY',
+    maxRank: 5,
+    costs: [6, 12, 20, 30, 44],
+    moveSpeedPerRank: 10,
+    effectLabel: '+10 Move Speed per rank',
+    description: 'Fresh rubber soles boost baseline sprinting speed across slick tiles.',
+  },
+  scanner_calibration: {
+    id: 'scanner_calibration',
+    name: 'Scanner Overclock',
+    badge: 'DAMAGE',
+    maxRank: 5,
+    costs: [8, 15, 24, 36, 50],
+    damageMultPerRank: 0.1,
+    effectLabel: '+10% Base Damage per rank',
+    description: 'Tuned pricing hardware amplifies every weapon hit permanently.',
+  },
+  caffeine_iv: {
+    id: 'caffeine_iv',
+    name: 'Breakroom Thermos',
+    badge: 'HASTE',
+    maxRank: 5,
+    costs: [8, 15, 24, 36, 50],
+    cooldownMultPerRank: 0.94,
+    effectLabel: '-6% Cooldowns per rank',
+    description: 'High-octane night brew cycles all weapons and abilities faster.',
+  },
+  employee_discount: {
+    id: 'employee_discount',
+    name: 'Employee Discount',
+    badge: 'ECONOMY',
+    maxRank: 4,
+    costs: [8, 16, 26, 40],
+    startCreditsPerRank: 15,
+    economyMultPerRank: 0.1,
+    effectLabel: '+15 Start cr & +10% CR/XP per rank',
+    description: 'Store discount gives extra opening credits and fatter drop yields.',
+  },
+  hazard_pay: {
+    id: 'hazard_pay',
+    name: 'Pocket Medkit',
+    badge: 'RECOVERY',
+    maxRank: 4,
+    costs: [10, 18, 28, 42],
+    regenPerRank: 0.4,
+    knockbackMultPerRank: 0.08,
+    effectLabel: '+0.4 HP/s Regen & +8% KB per rank',
+    description: 'First-aid kit slowly patches bruises during combat and stiffens shoves.',
+  },
+};
+
+export const META_UPGRADE_IDS = Object.keys(META_UPGRADES);
+
+/**
+ * Creates a fresh zeroed permanent upgrade rank map.
+ */
+export function createEmptyMetaUpgrades() {
+  const map = {};
+  for (const id of META_UPGRADE_IDS) {
+    map[id] = 0;
+  }
+  return map;
+}
+
+/**
+ * Returns the Shift Stamp cost for the next rank of a permanent upgrade, or null if maxed.
+ */
+export function getMetaUpgradeCost(upgradeId, currentRank = 0) {
+  const def = META_UPGRADES[upgradeId];
+  if (!def) return null;
+  const rank = Math.max(0, Math.floor(Number(currentRank) || 0));
+  if (rank >= def.maxRank) return null;
+  return def.costs[rank] ?? def.costs[def.costs.length - 1];
+}
+
+/**
+ * Computes combined permanent player modifiers and a normalized permanent power index.
+ */
+export function computePermanentModifiers(metaUpgrades = {}) {
+  const ranks = {};
+  let totalRanks = 0;
+  let maxTotalRanks = 0;
+  for (const id of META_UPGRADE_IDS) {
+    const def = META_UPGRADES[id];
+    const r = Math.max(0, Math.min(def.maxRank, Math.floor(Number(metaUpgrades?.[id]) || 0)));
+    ranks[id] = r;
+    totalRanks += r;
+    maxTotalRanks += def.maxRank;
+  }
+
+  const maxHpBonus = ranks.iron_apron * META_UPGRADES.iron_apron.maxHpPerRank;
+  const moveSpeedBonus = ranks.non_slip_treads * META_UPGRADES.non_slip_treads.moveSpeedPerRank;
+  const damageMult = 1 + ranks.scanner_calibration * META_UPGRADES.scanner_calibration.damageMultPerRank;
+  const cooldownMult = Math.pow(
+    META_UPGRADES.caffeine_iv.cooldownMultPerRank,
+    ranks.caffeine_iv
+  );
+  const startingCreditsBonus =
+    ranks.employee_discount * META_UPGRADES.employee_discount.startCreditsPerRank;
+  const economyMult =
+    1 + ranks.employee_discount * META_UPGRADES.employee_discount.economyMultPerRank;
+  const hpRegenPerSec = Number(
+    (ranks.hazard_pay * META_UPGRADES.hazard_pay.regenPerRank).toFixed(2)
+  );
+  const knockbackMult =
+    1 + ranks.hazard_pay * META_UPGRADES.hazard_pay.knockbackMultPerRank;
+
+  const offenseMult = damageMult / Math.max(0.4, cooldownMult);
+  const defenseMult =
+    ((PLAYER_BASE_STATS.maxHp + maxHpBonus) / PLAYER_BASE_STATS.maxHp) *
+    (1 + hpRegenPerSec * 0.18) *
+    (1 + (moveSpeedBonus / PLAYER_BASE_STATS.moveSpeed) * 0.4);
+  const permPowerIndex = Number(
+    Math.max(0, (offenseMult - 1) * 0.6 + (defenseMult - 1) * 0.4 + ranks.employee_discount * 0.04).toFixed(3)
+  );
+
+  return {
+    ranks,
+    totalRanks,
+    maxTotalRanks,
+    maxHpBonus,
+    moveSpeedBonus,
+    damageMult,
+    cooldownMult,
+    startingCreditsBonus,
+    economyMult,
+    hpRegenPerSec,
+    knockbackMult,
+    permPowerIndex,
+  };
+}
+
+/**
+ * Computes a run's live build power score from equipped weapons, tiers, rarities,
+ * skills, and permanent modifiers for adaptive difficulty scaling.
+ */
+export function computeRunPowerScore({
+  weapons = [],
+  buffs = {},
+  level = 1,
+  permMods = null,
+} = {}) {
+  let weaponScore = 0;
+  for (const w of weapons) {
+    let wVal = 1.0;
+    if ((w?.tier || 1) >= 2) wVal *= 1.42;
+    if (w?.rarity === 'rare') wVal *= 1.35;
+    weaponScore += wVal;
+  }
+  if (weaponScore <= 0) weaponScore = 1.0;
+
+  const overclockStacks = Math.max(0, Number(buffs?.barcode_overclock) || 0);
+  const espressoStacks = Math.max(0, Number(buffs?.overtime_espresso) || 0);
+  const pulseStacks = Math.max(0, Number(buffs?.clearance_shockwave) || 0);
+  const apronStacks = Math.max(0, Number(buffs?.thick_apron) || 0);
+  const expressStacks = Math.max(0, Number(buffs?.express_lane) || 0);
+  const bumperStacks = Math.max(0, Number(buffs?.heavy_bumper) || 0);
+
+  const runOffenseMult =
+    (1 + overclockStacks * SKILLS.barcode_overclock.damageMultPerStack) /
+    Math.pow(SKILLS.overtime_espresso.cooldownMultPerStack, espressoStacks);
+  const utilityBonus =
+    pulseStacks * 0.35 +
+    apronStacks * 0.14 +
+    expressStacks * 0.12 +
+    bumperStacks * 0.1 +
+    Math.max(0, (Number(level) || 1) - 1) * 0.06;
+
+  const runPowerScore = Number(Math.max(1, weaponScore * runOffenseMult + utilityBonus).toFixed(3));
+  const permPowerIndex = Math.max(0, Number(permMods?.permPowerIndex) || 0);
+
+  return {
+    permPowerIndex,
+    runPowerScore,
+    level: Math.max(1, Number(level) || 1),
+  };
+}
+
+/**
+ * Computes Shift Stamps earned from a completed or cashed-out shift.
+ */
+export function computeRunRewardStamps({
+  combatTimeElapsed = 0,
+  kills = 0,
+  bossKills = 0,
+  floorsVisited = [],
+} = {}) {
+  const tSec = Math.max(0, Number(combatTimeElapsed) || 0);
+  const killCount = Math.max(0, Math.floor(Number(kills) || 0));
+  const bossCount = Math.max(0, Math.floor(Number(bossKills) || 0));
+  const uniqueFloors = Array.isArray(floorsVisited) ? Math.max(1, floorsVisited.length) : 1;
+
+  const timeStamps = Math.floor(tSec / 5);
+  const killStamps = Math.floor(killCount / 8);
+  const bossStamps = bossCount * 8;
+  const floorStamps = Math.max(0, uniqueFloors - 1) * 4;
+  const shiftBonus = tSec >= 10 || killCount >= 5 ? 2 : 0;
+
+  const total = timeStamps + killStamps + bossStamps + floorStamps + shiftBonus;
+
+  return {
+    total,
+    breakdown: {
+      timeStamps,
+      killStamps,
+      bossStamps,
+      floorStamps,
+      shiftBonus,
+    },
+  };
+}
 
 /**
  * Computes the next milestone timestamp (seconds) given how many bosses have spawned.

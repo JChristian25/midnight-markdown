@@ -785,65 +785,112 @@ export function validateLayout(layout) {
 }
 
 /**
- * Returns wave pacing, enemy composition weights, HP scaling, and spawn cap
- * driven strictly by cumulative combat time across the run.
+ * Returns adaptive wave pacing, enemy composition weights, HP/speed/damage scaling,
+ * boss HP scaling, and spawn cap driven by cumulative combat time PLUS both
+ * permanent upgrade strength and live in-run build strength.
  *
  * @param {number} combatTimeSec
+ * @param {{ permPowerIndex?: number, runPowerScore?: number, level?: number } | null} [powerContext]
  */
-export function getDifficultyParams(combatTimeSec) {
+export function getDifficultyParams(combatTimeSec, powerContext = null) {
   const tSec = Math.max(0, Number(combatTimeSec) || 0);
+  const permFactor = Math.max(0, Number(powerContext?.permPowerIndex) || 0);
+  const runPower = Math.max(1, Number(powerContext?.runPowerScore) || 1);
+  const runFactor = Math.max(0, Math.pow(runPower, 0.58) - 1);
 
-  if (tSec < 18) {
-    const progress = tSec / 18;
-    return {
-      spawnIntervalMs: Math.round(2100 + (1900 - 2100) * progress),
-      batchSize: 2,
-      weights: { expired_can: 1, spoiled_soda: 0, frozen_meal: 0 },
-      hpScale: 1.0,
-      maxActive: 16,
-    };
+  // Permanent upgrades raise challenge moderately so players still feel stronger;
+  // in-run power spikes scale enemies up steadily to prevent runaway snowballs.
+  const adaptiveIntensity = permFactor * 0.42 + runFactor * 0.3;
+  const effectiveMixSec = tSec + adaptiveIntensity * 16;
+
+  let baseIntervalMs;
+  let baseBatchSize;
+  let baseHpScale;
+  let baseMaxActive;
+  let weights;
+
+  if (effectiveMixSec < 15) {
+    const progress = effectiveMixSec / 15;
+    baseIntervalMs = 1750 + (1420 - 1750) * progress;
+    baseBatchSize = 2;
+    baseHpScale = 1.0;
+    baseMaxActive = 18;
+    weights =
+      effectiveMixSec >= 9
+        ? { expired_can: 0.84, spoiled_soda: 0.16, frozen_meal: 0 }
+        : { expired_can: 1, spoiled_soda: 0, frozen_meal: 0 };
+  } else if (effectiveMixSec < 38) {
+    const progress = (effectiveMixSec - 15) / (38 - 15);
+    baseIntervalMs = 1420 + (1120 - 1420) * progress;
+    baseBatchSize = effectiveMixSec >= 24 ? 3 : 2;
+    baseHpScale = 1.0 + progress * 0.08;
+    baseMaxActive = 22;
+    weights =
+      effectiveMixSec >= 24
+        ? { expired_can: 0.64, spoiled_soda: 0.26, frozen_meal: 0.1 }
+        : { expired_can: 0.72, spoiled_soda: 0.28, frozen_meal: 0 };
+  } else if (effectiveMixSec < 75) {
+    const progress = (effectiveMixSec - 38) / (75 - 38);
+    baseIntervalMs = 1120 + (880 - 1120) * progress;
+    baseBatchSize = 3;
+    baseHpScale = 1.08 + progress * 0.18;
+    baseMaxActive = 26;
+    weights = { expired_can: 0.5, spoiled_soda: 0.28, frozen_meal: 0.22 };
+  } else if (effectiveMixSec <= 135) {
+    const progress = Math.min(1, (effectiveMixSec - 75) / 60);
+    baseIntervalMs = 880 + (680 - 880) * progress;
+    baseBatchSize = effectiveMixSec >= 100 ? 4 : 3;
+    baseHpScale = 1.26 + progress * 0.28;
+    baseMaxActive = 32;
+    weights = { expired_can: 0.42, spoiled_soda: 0.31, frozen_meal: 0.27 };
+  } else {
+    const extraSec = effectiveMixSec - 135;
+    baseIntervalMs = Math.max(480, 680 - extraSec * 1.35);
+    baseBatchSize = extraSec >= 80 ? 5 : 4;
+    baseHpScale = 1.54 + extraSec * 0.0055;
+    baseMaxActive = Math.min(42, 32 + Math.floor(extraSec / 30));
+    weights = { expired_can: 0.36, spoiled_soda: 0.34, frozen_meal: 0.3 };
   }
 
-  if (tSec < 42) {
-    const progress = (tSec - 18) / (42 - 18);
-    return {
-      spawnIntervalMs: Math.round(1900 + (1550 - 1900) * progress),
-      batchSize: 2,
-      weights: { expired_can: 0.72, spoiled_soda: 0.28, frozen_meal: 0 },
-      hpScale: 1.0,
-      maxActive: 20,
-    };
-  }
+  const spawnIntervalMs = Math.max(
+    400,
+    Math.round(baseIntervalMs / (1 + adaptiveIntensity * 0.24))
+  );
+  const batchSize = Math.min(6, baseBatchSize + (adaptiveIntensity >= 0.85 ? 1 : 0));
+  const maxActive = Math.min(50, baseMaxActive + Math.round(adaptiveIntensity * 6));
+  const hpScale = Number(
+    (baseHpScale * (1 + permFactor * 0.45 + runFactor * 0.52)).toFixed(4)
+  );
+  const bossHpScale = Number(
+    ((1 + Math.min(0.65, tSec * 0.0032)) * (1 + permFactor * 0.5 + runFactor * 0.58)).toFixed(4)
+  );
+  const speedScale = Number(
+    Math.min(
+      1.36,
+      1 + Math.min(0.18, tSec * 0.001) + Math.min(0.18, adaptiveIntensity * 0.1)
+    ).toFixed(4)
+  );
+  const damageScale = Number(
+    Math.min(
+      1.5,
+      1 + Math.min(0.24, tSec * 0.0013) + Math.min(0.26, permFactor * 0.14 + runFactor * 0.09)
+    ).toFixed(4)
+  );
+  const threatRating = Number(
+    (1 + tSec / 120 + adaptiveIntensity * 0.55).toFixed(2)
+  );
 
-  if (tSec < 78) {
-    const progress = (tSec - 42) / (78 - 42);
-    return {
-      spawnIntervalMs: Math.round(1550 + (1220 - 1550) * progress),
-      batchSize: 3,
-      weights: { expired_can: 0.52, spoiled_soda: 0.26, frozen_meal: 0.22 },
-      hpScale: Number((1.0 + (tSec - 42) * 0.003).toFixed(4)),
-      maxActive: 24,
-    };
-  }
-
-  if (tSec <= 135) {
-    const progress = Math.min(1, (tSec - 78) / 57);
-    return {
-      spawnIntervalMs: Math.round(1220 + (860 - 1220) * progress),
-      batchSize: tSec >= 105 ? 4 : 3,
-      weights: { expired_can: 0.44, spoiled_soda: 0.30, frozen_meal: 0.26 },
-      hpScale: Number(Math.min(1.3, 1.11 + (tSec - 78) * 0.003).toFixed(4)),
-      maxActive: 28,
-    };
-  }
-
-  // Endless late-shift scaling beyond 135s
-  const extraSec = tSec - 135;
   return {
-    spawnIntervalMs: Math.max(660, Math.round(860 - extraSec * 1.4)),
-    batchSize: extraSec >= 90 ? 5 : 4,
-    weights: { expired_can: 0.38, spoiled_soda: 0.33, frozen_meal: 0.29 },
-    hpScale: Number((1.3 + extraSec * 0.0045).toFixed(4)),
-    maxActive: Math.min(36, 28 + Math.floor(extraSec / 35)),
+    spawnIntervalMs,
+    batchSize,
+    weights,
+    hpScale,
+    bossHpScale,
+    speedScale,
+    damageScale,
+    maxActive,
+    threatRating,
+    permFactor: Number(permFactor.toFixed(2)),
+    runFactor: Number(runFactor.toFixed(2)),
   };
 }

@@ -1,8 +1,12 @@
 import {
+  AUDIO_DEFAULTS,
   DRAFT_CONFIG,
   ENEMIES,
   HEAL_ITEM,
   MAX_WEAPONS,
+  META_STORAGE_KEY,
+  META_UPGRADES,
+  META_UPGRADE_IDS,
   MINI_BOSSES,
   PLAYER_BASE_STATS,
   PORTAL_CONFIG,
@@ -15,10 +19,16 @@ import {
   WEAPONS,
   WEAPON_IDS,
   WEAPON_SPRITES,
+  computePermanentModifiers,
+  computeRunPowerScore,
+  computeRunRewardStamps,
+  createEmptyMetaUpgrades,
+  getMetaUpgradeCost,
   getNextMilestoneSec,
   getWeaponDamage,
   getWeaponDisplayName,
 } from '../config/catalog.js';
+import { getDifficultyParams } from '../game/layoutGenerator.js';
 import { EVENTS } from './events.js';
 
 const TIER2_DELTA_LABELS = {
@@ -132,7 +142,9 @@ export class RunState {
     this.bus = bus;
 
     this.phase = 'title';
+    this.pausedFromPhase = null;
     this.runNumber = 0;
+    this.lastStarterWeaponId = 'cart';
     this.floorId = 'main_market';
     this.floorNumber = 1;
     this.floorName = STORE_FLOORS.main_market.name;
@@ -157,8 +169,22 @@ export class RunState {
     this.currentLayoutMeta = null;
     this.lastLayoutSignature = null;
     this.lastLayoutArchetype = null;
+    this.lastRunReward = null;
+
+    this.stamps = 0;
+    this.metaUpgrades = createEmptyMetaUpgrades();
+    this.lifetimeStats = {
+      runsCompleted: 0,
+      totalStampsEarned: 0,
+      bestTimeSec: 0,
+      bestKills: 0,
+    };
     this.sfxMuted = false;
     this.bgmMuted = false;
+    this.sfxVolume = AUDIO_DEFAULTS.sfxVolume;
+    this.bgmVolume = AUDIO_DEFAULTS.bgmVolume;
+
+    this._loadMetaProfile();
 
     this._nextDraftId = 1;
     this._handlingReset = false;
@@ -167,9 +193,78 @@ export class RunState {
   }
 
   /**
-   * Computes derived player combat stats from current skill stacks and floor definition.
+   * Loads persisted permanent upgrades, Shift Stamps, and audio settings safely.
+   */
+  _loadMetaProfile() {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      const raw = window.localStorage.getItem(META_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+
+      if (Number.isFinite(parsed.stamps) && parsed.stamps >= 0) {
+        this.stamps = Math.floor(parsed.stamps);
+      }
+
+      const loadedUpgrades = createEmptyMetaUpgrades();
+      if (parsed.metaUpgrades && typeof parsed.metaUpgrades === 'object') {
+        for (const id of META_UPGRADE_IDS) {
+          const def = META_UPGRADES[id];
+          const val = Math.floor(Number(parsed.metaUpgrades[id]) || 0);
+          loadedUpgrades[id] = Math.max(0, Math.min(def.maxRank, val));
+        }
+      }
+      this.metaUpgrades = loadedUpgrades;
+
+      if (parsed.lifetimeStats && typeof parsed.lifetimeStats === 'object') {
+        this.lifetimeStats = {
+          runsCompleted: Math.max(0, Math.floor(Number(parsed.lifetimeStats.runsCompleted) || 0)),
+          totalStampsEarned: Math.max(0, Math.floor(Number(parsed.lifetimeStats.totalStampsEarned) || 0)),
+          bestTimeSec: Math.max(0, Number(parsed.lifetimeStats.bestTimeSec) || 0),
+          bestKills: Math.max(0, Math.floor(Number(parsed.lifetimeStats.bestKills) || 0)),
+        };
+      }
+
+      if (typeof parsed.sfxMuted === 'boolean') this.sfxMuted = parsed.sfxMuted;
+      if (typeof parsed.bgmMuted === 'boolean') this.bgmMuted = parsed.bgmMuted;
+      if (Number.isFinite(parsed.sfxVolume)) {
+        this.sfxVolume = Math.max(0, Math.min(1, Number(parsed.sfxVolume)));
+      }
+      if (Number.isFinite(parsed.bgmVolume)) {
+        this.bgmVolume = Math.max(0, Math.min(1, Number(parsed.bgmVolume)));
+      }
+    } catch {
+      // Fall back cleanly to in-memory meta state
+    }
+  }
+
+  /**
+   * Persists permanent upgrades, Shift Stamps, and audio preferences to localStorage.
+   */
+  _saveMetaProfile() {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      const payload = {
+        stamps: this.stamps,
+        metaUpgrades: { ...this.metaUpgrades },
+        lifetimeStats: { ...this.lifetimeStats },
+        sfxMuted: this.sfxMuted,
+        bgmMuted: this.bgmMuted,
+        sfxVolume: this.sfxVolume,
+        bgmVolume: this.bgmVolume,
+      };
+      window.localStorage.setItem(META_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota or private browsing errors
+    }
+  }
+
+  /**
+   * Computes derived player combat stats from permanent upgrades, in-run skills, and floor.
    */
   _getDerivedStats() {
+    const perm = computePermanentModifiers(this.metaUpgrades);
     const expressStacks = this.buffs.express_lane || 0;
     const apronStacks = this.buffs.thick_apron || 0;
     const espressoStacks = this.buffs.overtime_espresso || 0;
@@ -177,18 +272,31 @@ export class RunState {
     const bumperStacks = this.buffs.heavy_bumper || 0;
 
     const moveSpeed =
-      PLAYER_BASE_STATS.moveSpeed + expressStacks * SKILLS.express_lane.moveSpeedBonus;
+      PLAYER_BASE_STATS.moveSpeed +
+      perm.moveSpeedBonus +
+      expressStacks * SKILLS.express_lane.moveSpeedBonus;
     const maxHp =
-      PLAYER_BASE_STATS.maxHp + apronStacks * SKILLS.thick_apron.maxHpBonus;
+      PLAYER_BASE_STATS.maxHp +
+      perm.maxHpBonus +
+      apronStacks * SKILLS.thick_apron.maxHpBonus;
     const damageMultiplier =
-      1 + overclockStacks * SKILLS.barcode_overclock.damageMultPerStack;
-    const cooldownMultiplier = Math.pow(
-      SKILLS.overtime_espresso.cooldownMultPerStack,
-      espressoStacks
-    );
+      perm.damageMult *
+      (1 + overclockStacks * SKILLS.barcode_overclock.damageMultPerStack);
+    const cooldownMultiplier =
+      perm.cooldownMult *
+      Math.pow(SKILLS.overtime_espresso.cooldownMultPerStack, espressoStacks);
     const knockbackMultiplier =
-      1 + bumperStacks * SKILLS.heavy_bumper.knockbackMultPerStack;
+      perm.knockbackMult *
+      (1 + bumperStacks * SKILLS.heavy_bumper.knockbackMultPerStack);
     const floorBadge = STORE_FLOORS[this.floorId]?.badgeLabel || '1F • MAIN MARKET';
+
+    const powerProfile = computeRunPowerScore({
+      weapons: this.weapons,
+      buffs: this.buffs,
+      level: this.level,
+      permMods: perm,
+    });
+    const difficulty = getDifficultyParams(this.combatTimeElapsed, powerProfile);
 
     return {
       moveSpeed,
@@ -196,7 +304,16 @@ export class RunState {
       damageMultiplier,
       cooldownMultiplier,
       knockbackMultiplier,
+      hpRegenPerSec: perm.hpRegenPerSec,
+      creditGainMultiplier: perm.economyMult,
+      xpGainMultiplier: perm.economyMult,
+      startingCreditsBonus: perm.startingCreditsBonus,
       floorBadge,
+      permMods: perm,
+      powerProfile,
+      threatRating: difficulty.threatRating,
+      permFactor: difficulty.permFactor,
+      runFactor: difficulty.runFactor,
     };
   }
 
@@ -261,11 +378,15 @@ export class RunState {
           payload?.xp !== undefined ? Number(payload.xp) : (enemyDef?.xp ?? 0);
 
         const floorDef = STORE_FLOORS[this.floorId];
+        const perm = computePermanentModifiers(this.metaUpgrades);
         const gainedCredits = Math.max(
           0,
-          Math.round(rawCredits * (floorDef?.creditMult || 1))
+          Math.round(rawCredits * (floorDef?.creditMult || 1) * perm.economyMult)
         );
-        const gainedXp = Math.max(0, Math.round(rawXp * (floorDef?.xpMult || 1)));
+        const gainedXp = Math.max(
+          0,
+          Math.round(rawXp * (floorDef?.xpMult || 1) * perm.economyMult)
+        );
 
         this.credits += gainedCredits;
         this.totalCreditsEarned += gainedCredits;
@@ -303,11 +424,15 @@ export class RunState {
           payload?.xp !== undefined ? Number(payload.xp) : (bossDef?.xp ?? 0);
 
         const floorDef = STORE_FLOORS[this.floorId];
+        const perm = computePermanentModifiers(this.metaUpgrades);
         const gainedCredits = Math.max(
           0,
-          Math.round(rawCredits * (floorDef?.creditMult || 1))
+          Math.round(rawCredits * (floorDef?.creditMult || 1) * perm.economyMult)
         );
-        const gainedXp = Math.max(0, Math.round(rawXp * (floorDef?.xpMult || 1)));
+        const gainedXp = Math.max(
+          0,
+          Math.round(rawXp * (floorDef?.xpMult || 1) * perm.economyMult)
+        );
 
         this.activeBoss = null;
         this.bossKills += 1;
@@ -397,11 +522,13 @@ export class RunState {
 
         if (this.hp <= 0) {
           this.phase = 'gameover';
+          this.pausedFromPhase = null;
           this.draft = null;
           this.pendingDrafts = [];
           this.activeBoss = null;
           this.activePortal = null;
-          this.bus.emit(EVENTS.RUN_ENDED, { outcome: 'gameover' });
+          const reward = this._bankRunRewards();
+          this.bus.emit(EVENTS.RUN_ENDED, { outcome: 'gameover', reward });
         }
         this._emitStateChanged();
       }),
@@ -409,10 +536,50 @@ export class RunState {
       this.bus.on(EVENTS.RESET_TO_TITLE, () => {
         if (this._handlingReset) return;
         this.phase = 'title';
+        this.pausedFromPhase = null;
         this._resetRunStats();
         this._emitStateChanged();
       })
     );
+  }
+
+  /**
+   * Computes and banks Shift Stamps & lifetime records when a run ends or cashes out.
+   */
+  _bankRunRewards() {
+    const reward = computeRunRewardStamps({
+      combatTimeElapsed: this.combatTimeElapsed,
+      kills: this.kills,
+      bossKills: this.bossKills,
+      floorsVisited: this.floorsVisited,
+    });
+    this.stamps += reward.total;
+    this.lifetimeStats.runsCompleted += 1;
+    this.lifetimeStats.totalStampsEarned += reward.total;
+    this.lifetimeStats.bestTimeSec = Math.max(
+      this.lifetimeStats.bestTimeSec,
+      this.combatTimeElapsed
+    );
+    this.lifetimeStats.bestKills = Math.max(this.lifetimeStats.bestKills, this.kills);
+    this.lastRunReward = reward;
+    this._saveMetaProfile();
+    this.bus?.emit(EVENTS.META_UPDATED, {
+      stamps: this.stamps,
+      metaUpgrades: { ...this.metaUpgrades },
+    });
+    return reward;
+  }
+
+  /**
+   * Previews the Shift Stamps earned so far in the active run without banking them.
+   */
+  previewCurrentReward() {
+    return computeRunRewardStamps({
+      combatTimeElapsed: this.combatTimeElapsed,
+      kills: this.kills,
+      bossKills: this.bossKills,
+      floorsVisited: this.floorsVisited,
+    });
   }
 
   /**
@@ -487,6 +654,8 @@ export class RunState {
    * Resets all per-run fields without touching persistent layout history or SFX mute.
    */
   _resetRunStats() {
+    const perm = computePermanentModifiers(this.metaUpgrades);
+    this.pausedFromPhase = null;
     this.floorId = 'main_market';
     this.floorNumber = 1;
     this.floorName = STORE_FLOORS.main_market.name;
@@ -497,7 +666,7 @@ export class RunState {
     this.totalXpEarned = 0;
     this.level = 1;
     this.xpToNext = DRAFT_CONFIG.baseXpToLevel;
-    this.hp = PLAYER_BASE_STATS.maxHp;
+    this.hp = PLAYER_BASE_STATS.maxHp + perm.maxHpBonus;
     this.weapons = [];
     this.buffs = createEmptyBuffs();
     this.combatTimeElapsed = 0;
@@ -534,8 +703,11 @@ export class RunState {
 
     const previousSignature = this.lastLayoutSignature;
     const previousArchetype = this.lastLayoutArchetype;
+    const perm = computePermanentModifiers(this.metaUpgrades);
 
     this.runNumber += 1;
+    this.lastStarterWeaponId = starterWeaponId;
+    this.lastRunReward = null;
     this._resetRunStats();
 
     this.phase = 'intro';
@@ -543,7 +715,8 @@ export class RunState {
     this.floorNumber = 1;
     this.floorName = STORE_FLOORS.main_market.name;
     this.floorsVisited = ['main_market'];
-    this.credits = STARTING_CREDITS;
+    this.credits = STARTING_CREDITS + perm.startingCreditsBonus;
+    this.hp = PLAYER_BASE_STATS.maxHp + perm.maxHpBonus;
     this.weapons = [{ id: starterWeaponId, tier: 1, rarity: 'common' }];
     this.nextMilestoneSec = getNextMilestoneSec(0);
 
@@ -551,6 +724,7 @@ export class RunState {
       starterWeaponId,
       previousSignature,
       previousArchetype,
+      playerState: this.getPlayerCombatStats(),
     });
     this.bus?.emit(EVENTS.INTRO_STARTED, {
       starterWeaponId,
@@ -1003,12 +1177,168 @@ export class RunState {
   }
 
   /**
+   * Pauses an active run (combat, intro, or draft) and opens the Pause Submenu.
+   */
+  pauseRun() {
+    if (
+      this.phase !== 'combat' &&
+      this.phase !== 'intro' &&
+      this.phase !== 'draft'
+    ) {
+      return false;
+    }
+    this.pausedFromPhase = this.phase;
+    this.phase = 'paused';
+    this.bus?.emit(EVENTS.RUN_PAUSED, { fromPhase: this.pausedFromPhase });
+    this._emitStateChanged();
+    this._emitUiSfx('click');
+    return true;
+  }
+
+  /**
+   * Resumes a paused run back to its exact prior phase ('combat', 'intro', or 'draft').
+   */
+  resumeRun() {
+    if (this.phase !== 'paused') return false;
+    const toPhase = this.pausedFromPhase || 'combat';
+    this.pausedFromPhase = null;
+    this.phase = toPhase;
+    this.bus?.emit(EVENTS.RUN_RESUMED, { toPhase });
+    this._emitStateChanged();
+    this._emitUiSfx('click');
+    return true;
+  }
+
+  /**
+   * Toggles between active play and the ESC pause submenu.
+   */
+  togglePause() {
+    if (this.phase === 'paused') {
+      return this.resumeRun();
+    }
+    return this.pauseRun();
+  }
+
+  /**
+   * Immediately restarts a fresh shift using the last selected starter weapon.
+   */
+  restartRun() {
+    const weaponId = this.lastStarterWeaponId || 'cart';
+    this.startRun(weaponId);
+  }
+
+  /**
+   * Clocks out from the Pause Submenu, banking any earned Shift Stamps and returning to Title.
+   */
+  abandonToTitle() {
+    if (this.combatTimeElapsed >= 5 || this.kills >= 3) {
+      this._bankRunRewards();
+    } else {
+      this.lastRunReward = null;
+    }
+    this.resetToTitle();
+  }
+
+  /**
+   * Applies passive combat regeneration healing cleanly without spamming state updates.
+   */
+  healPlayer(amount) {
+    if (this.phase !== 'combat') return false;
+    const add = Math.max(0, Number(amount) || 0);
+    if (add <= 0 || this.hp <= 0) return false;
+    const { maxHp } = this._getDerivedStats();
+    if (this.hp >= maxHp) return false;
+    this.hp = Math.min(maxHp, this.hp + add);
+    this._emitPlayerStatsUpdated();
+    this._emitStateChanged();
+    return true;
+  }
+
+  /**
+   * Purchases the next rank of a permanent Night-Shift Upgrade using Shift Stamps.
+   */
+  buyMetaUpgrade(upgradeId) {
+    const def = META_UPGRADES[upgradeId];
+    if (!def) return { ok: false, reason: 'invalid_upgrade' };
+    const currentRank = this.metaUpgrades[upgradeId] || 0;
+    if (currentRank >= def.maxRank) {
+      this._emitUiSfx('error');
+      return { ok: false, reason: 'max_rank' };
+    }
+    const cost = getMetaUpgradeCost(upgradeId, currentRank);
+    if (cost === null || this.stamps < cost) {
+      this._emitUiSfx('error');
+      return { ok: false, reason: 'insufficient_stamps' };
+    }
+
+    this.stamps -= cost;
+    this.metaUpgrades[upgradeId] = currentRank + 1;
+    this._saveMetaProfile();
+    this.bus?.emit(EVENTS.META_UPDATED, {
+      stamps: this.stamps,
+      metaUpgrades: { ...this.metaUpgrades },
+    });
+    this._emitStateChanged();
+    this._emitUiSfx('upgrade');
+    return { ok: true, rank: this.metaUpgrades[upgradeId] };
+  }
+
+  /**
+   * Refunds all invested Shift Stamps across permanent upgrades so players can respec freely.
+   */
+  refundMetaUpgrades() {
+    let refunded = 0;
+    for (const id of META_UPGRADE_IDS) {
+      const rank = this.metaUpgrades[id] || 0;
+      const def = META_UPGRADES[id];
+      for (let r = 0; r < rank; r += 1) {
+        refunded += def.costs[r] ?? 0;
+      }
+      this.metaUpgrades[id] = 0;
+    }
+    if (refunded <= 0) return { ok: false, refunded: 0 };
+
+    this.stamps += refunded;
+    this._saveMetaProfile();
+    this.bus?.emit(EVENTS.META_UPDATED, {
+      stamps: this.stamps,
+      metaUpgrades: { ...this.metaUpgrades },
+    });
+    this._emitStateChanged();
+    this._emitUiSfx('confirm');
+    return { ok: true, refunded };
+  }
+
+  /**
+   * Clears all persisted Shift Stamps, permanent upgrade ranks, and lifetime stats.
+   */
+  resetMetaProgress() {
+    this.stamps = 0;
+    this.metaUpgrades = createEmptyMetaUpgrades();
+    this.lifetimeStats = {
+      runsCompleted: 0,
+      totalStampsEarned: 0,
+      bestTimeSec: 0,
+      bestKills: 0,
+    };
+    this.lastRunReward = null;
+    this._saveMetaProfile();
+    this.bus?.emit(EVENTS.META_UPDATED, {
+      stamps: this.stamps,
+      metaUpgrades: { ...this.metaUpgrades },
+    });
+    this._emitStateChanged();
+    this._emitUiSfx('click');
+  }
+
+  /**
    * Returns to the title screen while preserving layout history and audio mute state.
    */
   resetToTitle() {
     this._handlingReset = true;
     try {
       this.phase = 'title';
+      this.pausedFromPhase = null;
       this._resetRunStats();
       this.bus?.emit(EVENTS.RESET_TO_TITLE);
       this._emitStateChanged();
@@ -1019,10 +1349,39 @@ export class RunState {
   }
 
   /**
+   * Unlocks and enables store music & SFX from the initial page-load audio gate prompt.
+   */
+  enableAudioFromPrompt() {
+    this.bgmMuted = false;
+    this.sfxMuted = false;
+    if (this.bgmVolume <= 0) this.bgmVolume = AUDIO_DEFAULTS.bgmVolume;
+    if (this.sfxVolume <= 0) this.sfxVolume = AUDIO_DEFAULTS.sfxVolume;
+    this._saveMetaProfile();
+    this.bus?.emit(EVENTS.BGM_VOLUME_CHANGED, { volume: this.bgmVolume });
+    this.bus?.emit(EVENTS.SFX_VOLUME_CHANGED, { volume: this.sfxVolume });
+    this.bus?.emit(EVENTS.BGM_TOGGLE, { muted: false });
+    this.bus?.emit(EVENTS.SFX_TOGGLE, { muted: false });
+    this._emitStateChanged();
+    this._emitUiSfx('confirm');
+  }
+
+  /**
+   * Continues with background music muted from the initial page-load audio gate prompt.
+   */
+  muteAudioFromPrompt() {
+    this.bgmMuted = true;
+    this._saveMetaProfile();
+    this.bus?.emit(EVENTS.BGM_TOGGLE, { muted: true });
+    this._emitStateChanged();
+    this._emitUiSfx('click');
+  }
+
+  /**
    * Toggles SFX mute state and notifies audio subscribers.
    */
   toggleSfx() {
     this.sfxMuted = !this.sfxMuted;
+    this._saveMetaProfile();
     this.bus?.emit(EVENTS.SFX_TOGGLE, { muted: this.sfxMuted });
     this._emitStateChanged();
     this._emitUiSfx('click');
@@ -1033,9 +1392,54 @@ export class RunState {
    */
   toggleBgm() {
     this.bgmMuted = !this.bgmMuted;
+    this._saveMetaProfile();
     this.bus?.emit(EVENTS.BGM_TOGGLE, { muted: this.bgmMuted });
     this._emitStateChanged();
     this._emitUiSfx('click');
+  }
+
+  /**
+   * Updates and persists SFX master volume [0..1].
+   */
+  setSfxVolume(volume) {
+    const next = Math.max(0, Math.min(1, Number(volume) || 0));
+    this.sfxVolume = Number(next.toFixed(2));
+    if (this.sfxVolume > 0 && this.sfxMuted) {
+      this.sfxMuted = false;
+      this.bus?.emit(EVENTS.SFX_TOGGLE, { muted: false });
+    }
+    this._saveMetaProfile();
+    this.bus?.emit(EVENTS.SFX_VOLUME_CHANGED, { volume: this.sfxVolume });
+    this._emitStateChanged();
+  }
+
+  /**
+   * Updates and persists BGM master volume [0..1].
+   */
+  setBgmVolume(volume) {
+    const next = Math.max(0, Math.min(1, Number(volume) || 0));
+    this.bgmVolume = Number(next.toFixed(2));
+    if (this.bgmVolume > 0 && this.bgmMuted) {
+      this.bgmMuted = false;
+      this.bus?.emit(EVENTS.BGM_TOGGLE, { muted: false });
+    }
+    this._saveMetaProfile();
+    this.bus?.emit(EVENTS.BGM_VOLUME_CHANGED, { volume: this.bgmVolume });
+    this._emitStateChanged();
+  }
+
+  /**
+   * Returns current permanent + in-run power context for adaptive difficulty.
+   */
+  getPowerContext() {
+    return this._getDerivedStats().powerProfile;
+  }
+
+  /**
+   * Computes current adaptive difficulty parameters for the given combat time.
+   */
+  getDifficultyParams(combatTimeSec = this.combatTimeElapsed) {
+    return getDifficultyParams(combatTimeSec, this.getPowerContext());
   }
 
   /**
@@ -1050,11 +1454,13 @@ export class RunState {
       damageMultiplier: derived.damageMultiplier,
       cooldownMultiplier: derived.cooldownMultiplier,
       knockbackMultiplier: derived.knockbackMultiplier,
+      hpRegenPerSec: derived.hpRegenPerSec,
       clearancePulseStacks: this.buffs.clearance_shockwave || 0,
       weapons: this.weapons.map((weapon) => ({ ...weapon })),
       buffs: { ...this.buffs },
       floorId: this.floorId,
       floorNumber: this.floorNumber,
+      threatRating: derived.threatRating,
     };
   }
 
@@ -1065,7 +1471,9 @@ export class RunState {
     const derived = this._getDerivedStats();
     return {
       phase: this.phase,
+      pausedFromPhase: this.pausedFromPhase,
       runNumber: this.runNumber,
+      lastStarterWeaponId: this.lastStarterWeaponId,
       floorId: this.floorId,
       floorNumber: this.floorNumber,
       floorName: this.floorName,
@@ -1083,6 +1491,13 @@ export class RunState {
       damageMultiplier: derived.damageMultiplier,
       cooldownMultiplier: derived.cooldownMultiplier,
       knockbackMultiplier: derived.knockbackMultiplier,
+      hpRegenPerSec: derived.hpRegenPerSec,
+      creditGainMultiplier: derived.creditGainMultiplier,
+      xpGainMultiplier: derived.xpGainMultiplier,
+      threatRating: derived.threatRating,
+      permFactor: derived.permFactor,
+      runFactor: derived.runFactor,
+      powerProfile: cloneValue(derived.powerProfile),
       weapons: this.weapons.map((weapon) => ({ ...weapon })),
       buffs: { ...this.buffs },
       combatTimeElapsed: this.combatTimeElapsed,
@@ -1100,8 +1515,16 @@ export class RunState {
         : null,
       lastLayoutSignature: this.lastLayoutSignature,
       lastLayoutArchetype: this.lastLayoutArchetype,
+      stamps: this.stamps,
+      metaUpgrades: { ...this.metaUpgrades },
+      permMods: cloneValue(derived.permMods),
+      lifetimeStats: { ...this.lifetimeStats },
+      lastRunReward: this.lastRunReward ? cloneValue(this.lastRunReward) : null,
+      pendingClockOutReward: this.previewCurrentReward(),
       sfxMuted: this.sfxMuted,
       bgmMuted: this.bgmMuted,
+      sfxVolume: this.sfxVolume,
+      bgmVolume: this.bgmVolume,
     };
   }
 

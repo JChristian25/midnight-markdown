@@ -20,11 +20,16 @@ export const EVENTS = {
   WAVE_TICK: 'wave:tick',
   WAVE_CLEARED: 'wave:cleared',
   RUN_ENDED: 'run:ended',
+  RUN_PAUSED: 'run:paused',
+  RUN_RESUMED: 'run:resumed',
   RESET_TO_TITLE: 'run:reset',
   PLAYER_STATS_UPDATED: 'player:stats_updated',
+  META_UPDATED: 'meta:updated',
   ALERT_TOAST: 'hud:toast',
   SFX_TOGGLE: 'audio:toggle',
   BGM_TOGGLE: 'audio:bgm_toggle',
+  SFX_VOLUME_CHANGED: 'audio:sfx_volume',
+  BGM_VOLUME_CHANGED: 'audio:bgm_volume',
   UI_SFX: 'audio:ui',
 };
 
