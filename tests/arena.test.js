@@ -138,6 +138,7 @@ const mockedPhaserState = vi.hoisted(() => {
     setTintMode(m) { this.tintMode = m; return this; }
     clearTint() { this.tintTopLeft = 0xffffff; return this; }
     setBlendMode() { return this; }
+    setScrollFactor() { return this; }
     setCollideWorldBounds() { return this; }
     destroy() { this.active = false; }
   }
@@ -244,8 +245,15 @@ const mockedPhaserState = vi.hoisted(() => {
           resetKeys: vi.fn(),
         },
       };
+      this.scale = { on: vi.fn(), off: vi.fn() };
       this.cameras = {
+        resize: vi.fn((w, h) => {
+          this.cameras.main.width = w;
+          this.cameras.main.height = h;
+        }),
         main: {
+          width: 1120,
+          height: 720,
           zoom: 1,
           scrollX: 0,
           scrollY: 0,
@@ -293,7 +301,7 @@ vi.mock('phaser', () => ({
   default: {
     VERSION: '4.2.1',
     AUTO: 0,
-    Scale: { FIT: 3, CENTER_BOTH: 1 },
+    Scale: { FIT: 3, EXPAND: 6, CENTER_BOTH: 1 },
     TintModes: { MULTIPLY: 0, FILL: 1 },
     BlendModes: { NORMAL: 0, ADD: 1 },
     Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy', POST_UPDATE: 'postupdate' } },
@@ -308,6 +316,7 @@ vi.mock('phaser', () => ({
 }));
 
 import {
+  CAMERA_CONFIG,
   COMBO_CONFIG,
   HUD_ICONS,
   INTRO_CONFIG,
@@ -698,6 +707,8 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     expect(cfg.width).toBe(1120);
     expect(cfg.height).toBe(720);
     expect(cfg.backgroundColor).toBe('#f1ead8');
+    expect(cfg.scale.mode).toBe(6);
+    expect(cfg.input.activePointers).toBe(3);
     expect(cfg.physics).toEqual({ default: 'arcade', arcade: { debug: false, overlapBias: 24 } });
     expect(handle.getScene()).toBeInstanceOf(ArenaScene);
   });
@@ -1309,5 +1320,88 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     scene.update(0, 100);
     scene.update(0, 100);
     expect(comboEvents.at(-1).comboCount).toBe(0);
+  });
+
+  it('protects virtual/touch aim from synthetic mousemove and adapts camera zoom & lighting mask on portrait resize', () => {
+    const { bus, scene } = bootScene();
+
+    // Provide a minimal CanvasTexture mock so LightingRenderer can resize masks dynamically
+    scene.textures.createCanvas = (key, w, h) => {
+      const ctx = {
+        globalCompositeOperation: 'source-over',
+        fillStyle: '#000',
+        clearRect: vi.fn(),
+        fillRect: vi.fn(),
+        save: vi.fn(),
+        restore: vi.fn(),
+        beginPath: vi.fn(),
+        moveTo: vi.fn(),
+        lineTo: vi.fn(),
+        closePath: vi.fn(),
+        clip: vi.fn(),
+        arc: vi.fn(),
+        fill: vi.fn(),
+        createRadialGradient: () => ({ addColorStop: vi.fn() }),
+      };
+      const tex = {
+        key,
+        width: w,
+        height: h,
+        getContext: () => ctx,
+        refresh: vi.fn(),
+      };
+      scene._texMap.set(key, tex);
+      return tex;
+    };
+    scene.textures.remove = (key) => {
+      scene._texMap.delete(key);
+    };
+    scene.lightingRenderer.initOverlays();
+
+    bus.emit(EVENTS.START_NEW_RUN, { weaponId: 'cart', floorId: 'main_market', seed: 777 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+
+    // 1. Touch aim protection: virtual stick input locks out immediate synthetic mousemove
+    scene.setVirtualInput({ moveX: 1, moveY: 0 });
+    expect(scene._aimMode).toBe('keyboard');
+    scene._onPointerMove({
+      wasTouch: false,
+      isDown: false,
+      x: 50,
+      y: 50,
+    });
+    expect(scene._aimMode).toBe('keyboard');
+
+    // Intentional canvas touch drag (wasTouch && isDown) updates aim
+    scene._onPointerMove({
+      wasTouch: true,
+      isDown: true,
+      x: 900,
+      y: 120,
+      worldX: scene.player.x,
+      worldY: scene.player.y - 200,
+    });
+    expect(scene._aimMode).toBe('mouse');
+
+    // Released touch pointer smoothly returns aim to movement facing on next update
+    scene.input.activePointer = { wasTouch: true, isDown: false };
+    scene._updateAimAngle(16);
+    expect(scene._aimMode).toBe('keyboard');
+
+    // 2. Portrait viewport resize increases zoom to keep chunk view bounded and updates aspect-matched masks
+    expect(scene.lightingRenderer._maskW).toBe(384);
+    expect(scene.lightingRenderer._maskH).toBeLessThan(384);
+
+    scene._handleViewportResize({ width: 1120, height: 2424 });
+    expect(scene.cameras.main.width).toBe(1120);
+    expect(scene.cameras.main.height).toBe(2424);
+    expect(scene.cameras.main.zoom).toBeGreaterThan(CAMERA_CONFIG.combatZoom);
+    // Vertical visible span should comfortably fit inside the 3x3 chunk radius (3 * 1024)
+    expect(2424 / scene.cameras.main.zoom).toBeLessThan(1600);
+
+    expect(scene.lightingRenderer._maskH).toBe(384);
+    expect(scene.lightingRenderer._maskW).toBeLessThan(scene.lightingRenderer._maskH);
+    expect(scene.darknessOverlay.x).toBe(560);
+    expect(scene.darknessOverlay.y).toBe(1212);
   });
 });

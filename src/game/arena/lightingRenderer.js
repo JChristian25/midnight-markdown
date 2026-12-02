@@ -23,6 +23,56 @@ export class LightingRenderer {
    */
   constructor(scene) {
     this.scene = scene;
+    this._maskW = FLASHLIGHT_MASK_W;
+    this._maskH = FLASHLIGHT_MASK_H;
+    this._lastCamW = 0;
+    this._lastCamH = 0;
+    this._lastRenderKey = '';
+  }
+
+  _computeMaskSize(camW, camH) {
+    if (camW >= camH) {
+      return {
+        width: 384,
+        height: Math.max(128, Math.round(384 * (camH / camW))),
+      };
+    }
+    return {
+      width: Math.max(128, Math.round(384 * (camW / camH))),
+      height: 384,
+    };
+  }
+
+  syncViewportSize() {
+    const s = this.scene;
+    const cam = s.cameras?.main;
+    const camW = cam?.width > 0 ? cam.width : VIEWPORT_CONFIG.width;
+    const camH = cam?.height > 0 ? cam.height : VIEWPORT_CONFIG.height;
+    if (camW === this._lastCamW && camH === this._lastCamH && s.darknessCanvasTex) {
+      return;
+    }
+    this._lastCamW = camW;
+    this._lastCamH = camH;
+
+    const { width: targetW, height: targetH } = this._computeMaskSize(camW, camH);
+    if (
+      s.darknessOverlay &&
+      typeof s.textures?.createCanvas === 'function' &&
+      (Math.abs(targetW - this._maskW) >= 4 || Math.abs(targetH - this._maskH) >= 4)
+    ) {
+      if (s.textures?.exists?.('flashlight_mask')) {
+        s.textures.remove('flashlight_mask');
+      }
+      if (s.textures?.exists?.('flashlight_tint')) {
+        s.textures.remove('flashlight_tint');
+      }
+      s.darknessCanvasTex = s.textures.createCanvas('flashlight_mask', targetW, targetH);
+      s.lightTintCanvasTex = s.textures.createCanvas('flashlight_tint', targetW, targetH);
+      s.darknessOverlay.setTexture?.('flashlight_mask');
+      s.lightTintOverlay?.setTexture?.('flashlight_tint');
+      this._maskW = targetW;
+      this._maskH = targetH;
+    }
   }
 
   initOverlays() {
@@ -34,14 +84,23 @@ export class LightingRenderer {
       s.textures.remove('flashlight_tint');
     }
 
+    const cam = s.cameras?.main;
+    const camW = cam?.width > 0 ? cam.width : VIEWPORT_CONFIG.width;
+    const camH = cam?.height > 0 ? cam.height : VIEWPORT_CONFIG.height;
+    const { width: targetW, height: targetH } = this._computeMaskSize(camW, camH);
+    this._maskW = targetW;
+    this._maskH = targetH;
+    this._lastCamW = camW;
+    this._lastCamH = camH;
+
     s.darknessCanvasTex =
       typeof s.textures?.createCanvas === 'function'
-        ? s.textures.createCanvas('flashlight_mask', FLASHLIGHT_MASK_W, FLASHLIGHT_MASK_H)
+        ? s.textures.createCanvas('flashlight_mask', targetW, targetH)
         : null;
     if (s.darknessCanvasTex) {
       s.darknessOverlay = s.add
-        .image(VIEWPORT_CONFIG.width / 2, VIEWPORT_CONFIG.height / 2, 'flashlight_mask')
-        .setDisplaySize(VIEWPORT_CONFIG.width, VIEWPORT_CONFIG.height)
+        .image(camW / 2, camH / 2, 'flashlight_mask')
+        .setDisplaySize(camW, camH)
         .setScrollFactor(0)
         .setDepth(35)
         .setVisible(false);
@@ -51,12 +110,12 @@ export class LightingRenderer {
 
     s.lightTintCanvasTex =
       typeof s.textures?.createCanvas === 'function'
-        ? s.textures.createCanvas('flashlight_tint', FLASHLIGHT_MASK_W, FLASHLIGHT_MASK_H)
+        ? s.textures.createCanvas('flashlight_tint', targetW, targetH)
         : null;
     if (s.lightTintCanvasTex) {
       s.lightTintOverlay = s.add
-        .image(VIEWPORT_CONFIG.width / 2, VIEWPORT_CONFIG.height / 2, 'flashlight_tint')
-        .setDisplaySize(VIEWPORT_CONFIG.width, VIEWPORT_CONFIG.height)
+        .image(camW / 2, camH / 2, 'flashlight_tint')
+        .setDisplaySize(camW, camH)
         .setScrollFactor(0)
         .setDepth(35.5)
         .setVisible(false);
@@ -66,10 +125,15 @@ export class LightingRenderer {
     }
 
     s.eyeGlowGraphics = s.add.graphics().setDepth(36);
+    this._lastRenderKey = '';
+    this.syncViewportSize();
   }
 
   teardownOverlays() {
     const s = this.scene;
+    this._lastCamW = 0;
+    this._lastCamH = 0;
+    this._lastRenderKey = '';
     if (s.textures?.exists?.('flashlight_mask')) {
       s.textures.remove('flashlight_mask');
     }
@@ -94,13 +158,17 @@ export class LightingRenderer {
 
   updateLightFlashes(deltaMs) {
     const s = this.scene;
-    if (s.lightFlashes.length === 0) return;
-    const next = [];
-    for (const flash of s.lightFlashes) {
+    const flashes = s.lightFlashes;
+    if (flashes.length === 0) return;
+    let write = 0;
+    for (let i = 0; i < flashes.length; i++) {
+      const flash = flashes[i];
       flash.ttlMs -= deltaMs;
-      if (flash.ttlMs > 0) next.push(flash);
+      if (flash.ttlMs > 0) {
+        flashes[write++] = flash;
+      }
     }
-    s.lightFlashes = next;
+    flashes.length = write;
   }
 
   /**
@@ -170,6 +238,7 @@ export class LightingRenderer {
       return;
     }
 
+    this.syncViewportSize();
     s.darknessOverlay.setVisible(true);
     s.lightTintOverlay?.setVisible(true);
 
@@ -178,10 +247,14 @@ export class LightingRenderer {
     const tintCtx = s.lightTintCanvasTex?.getContext?.() || null;
 
     const cam = s.cameras?.main;
+    const camW = cam?.width > 0 ? cam.width : VIEWPORT_CONFIG.width;
+    const camH = cam?.height > 0 ? cam.height : VIEWPORT_CONFIG.height;
     const zoom = cam?.zoom || 1;
-    const dispW = VIEWPORT_CONFIG.width / zoom;
-    const dispH = VIEWPORT_CONFIG.height / zoom;
+    const dispW = camW / zoom;
+    const dispH = camH / zoom;
+    s.darknessOverlay.setPosition?.(camW * 0.5, camH * 0.5);
     s.darknessOverlay.setDisplaySize(dispW, dispH);
+    s.lightTintOverlay?.setPosition?.(camW * 0.5, camH * 0.5);
     s.lightTintOverlay?.setDisplaySize(dispW, dispH);
 
     const viewW = dispW;
@@ -190,18 +263,58 @@ export class LightingRenderer {
       cam?.worldView &&
       cam.worldView.width > 0 &&
       Math.abs(cam.worldView.width - viewW) < 2 &&
+      Math.abs(cam.worldView.height - viewH) < 2 &&
       !s.introActive;
     const viewX = useWorldView
       ? cam.worldView.x
-      : (cam?.scrollX ?? 0) + VIEWPORT_CONFIG.width * 0.5 - viewW * 0.5;
+      : (cam?.scrollX ?? 0) + camW * 0.5 - viewW * 0.5;
     const viewY = useWorldView
       ? cam.worldView.y
-      : (cam?.scrollY ?? 0) + VIEWPORT_CONFIG.height * 0.5 - viewH * 0.5;
+      : (cam?.scrollY ?? 0) + camH * 0.5 - viewH * 0.5;
     const viewCenterX = viewX + viewW * 0.5;
     const viewCenterY = viewY + viewH * 0.5;
 
-    const W = FLASHLIGHT_MASK_W;
-    const H = FLASHLIGHT_MASK_H;
+    const W = s.darknessCanvasTex.width || this._maskW || FLASHLIGHT_MASK_W;
+    const H = s.darknessCanvasTex.height || this._maskH || FLASHLIGHT_MASK_H;
+
+    // Dirty-cache key: skips canvas clear/raycast/GPU re-upload on identical or
+    // quantized-pulse idle frames while still updating dynamically during flashes.
+    const pulseStep = Math.floor((s.lightPhaseSec || 0) * 20);
+    const flickerStep = Math.round((s._flashlightFlickerDim ?? 1) * 20);
+    const openChests = s.supplyChests?.length || 0;
+    const bossKey = s.activeBoss?.active
+      ? `${Math.round(s.activeBoss.x)}:${Math.round(s.activeBoss.y)}`
+      : '0';
+    const portalKey = s.activePortal
+      ? `${Math.round(s.activePortal.x)}:${Math.round(s.activePortal.y)}`
+      : '0';
+    const renderKey = [
+      W,
+      H,
+      Math.round(viewX * 2),
+      Math.round(viewY * 2),
+      Math.round(viewW),
+      Math.round(viewH),
+      Math.round((s.player?.x ?? 0) * 2),
+      Math.round((s.player?.y ?? 0) * 2),
+      Math.round((s.aimAngle || 0) * 67),
+      Math.round(s.darknessAlpha * 100),
+      s.flashlightOn ? 1 : 0,
+      Math.round((s.eerieLevel || 0) * 100),
+      pulseStep,
+      flickerStep,
+      s.flareFlashMs > 0 ? 1 : 0,
+      portalKey,
+      bossKey,
+      openChests,
+      s.loadedChunks?.size ?? 0,
+      s.worldObstacles?.length ?? 0,
+    ].join('|');
+
+    if (s.lightFlashes.length === 0 && renderKey === this._lastRenderKey) {
+      return;
+    }
+    this._lastRenderKey = renderKey;
     const toSX = (wx) => ((wx - viewX) / viewW) * W;
     const toSY = (wy) => ((wy - viewY) / viewH) * H;
     const scaleFactor = W / viewW;

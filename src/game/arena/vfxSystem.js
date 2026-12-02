@@ -17,16 +17,177 @@ export class VfxSystem {
    */
   constructor(scene) {
     this.scene = scene;
+    this._fxPool = [];
+    this._decalPool = [];
+    this._textPool = [];
+    this._maxActiveFx = 96;
+    this._maxFxPool = 128;
+    this._maxDecalPool = MAX_FLOOR_DECALS + 8;
+    this._maxActiveTexts = 28;
+    this._maxTextPool = 36;
+  }
+
+  _acquireFxSprite(x, y, key, depth, tint, blendMode = Phaser.BlendModes.NORMAL) {
+    const s = this.scene;
+    let sprite = null;
+    while (this._fxPool.length > 0) {
+      const cand = this._fxPool.pop();
+      if (cand && (!('scene' in cand) || cand.scene)) {
+        sprite = cand;
+        break;
+      }
+    }
+    if (sprite) {
+      sprite.setTexture?.(key);
+      sprite.setPosition?.(x, y);
+      sprite.setDepth?.(depth);
+      sprite.setTint?.(tint);
+      sprite.setAlpha?.(1);
+      sprite.setRotation?.(0);
+      sprite.setBlendMode?.(blendMode);
+      sprite.setVisible?.(true);
+      sprite.setActive?.(true);
+      return sprite;
+    }
+    sprite = s.add.image(x, y, key).setDepth(depth).setTint(tint);
+    sprite.setBlendMode?.(blendMode);
+    return sprite;
+  }
+
+  _releaseSprite(pool, maxPool, sprite) {
+    if (!sprite) return;
+    if (
+      typeof sprite.setVisible === 'function' &&
+      typeof sprite.setTexture === 'function' &&
+      pool.length < maxPool
+    ) {
+      sprite.setVisible(false);
+      sprite.setActive?.(false);
+      pool.push(sprite);
+      return;
+    }
+    sprite.destroy?.();
+  }
+
+  _acquireDecalSprite(x, y, key, tint, rotation) {
+    const s = this.scene;
+    let sprite = null;
+    while (this._decalPool.length > 0) {
+      const cand = this._decalPool.pop();
+      if (cand && (!('scene' in cand) || cand.scene)) {
+        sprite = cand;
+        break;
+      }
+    }
+    if (sprite) {
+      sprite.setTexture?.(key);
+      sprite.setPosition?.(x, y);
+      sprite.setDepth?.(3);
+      sprite.setTint?.(tint);
+      sprite.setAlpha?.(0.45);
+      sprite.setRotation?.(rotation);
+      sprite.setVisible?.(true);
+      sprite.setActive?.(true);
+      return sprite;
+    }
+    return s.add
+      .image(x, y, key)
+      .setDepth(3)
+      .setTint(tint)
+      .setAlpha(0.45)
+      .setRotation(rotation);
+  }
+
+  _acquireFloatingText(x, y, label, color, fontSize, scalePop) {
+    const s = this.scene;
+    let text = null;
+    while (this._textPool.length > 0) {
+      const cand = this._textPool.pop();
+      if (cand && (!('scene' in cand) || cand.scene)) {
+        text = cand;
+        break;
+      }
+    }
+    if (text) {
+      text.setPosition?.(x, y);
+      text.setText?.(label);
+      text.setColor?.(color);
+      text.setFontSize?.(`${fontSize}px`);
+      text.setStroke?.('#0f172a', fontSize >= 16 ? 4 : 3);
+      text.setOrigin?.(0.5);
+      text.setDepth?.(21);
+      text.setAlpha?.(1);
+      text.setScale?.(scalePop);
+      text.setVisible?.(true);
+      text.setActive?.(true);
+      return text;
+    }
+    text = s.add
+      .text(x, y, label, {
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        fontSize: `${fontSize}px`,
+        fontStyle: 'bold',
+        color,
+        stroke: '#0f172a',
+        strokeThickness: fontSize >= 16 ? 4 : 3,
+      })
+      .setOrigin(0.5)
+      .setDepth(21);
+    text.setScale?.(scalePop);
+    return text;
+  }
+
+  _releaseText(text) {
+    if (!text) return;
+    if (
+      typeof text.setVisible === 'function' &&
+      typeof text.setText === 'function' &&
+      this._textPool.length < this._maxTextPool
+    ) {
+      text.setVisible(false);
+      text.setActive?.(false);
+      this._textPool.push(text);
+      return;
+    }
+    text.destroy?.();
+  }
+
+  releaseActiveCues() {
+    const s = this.scene;
+    for (let i = 0; i < s.fxParticles.length; i += 1) {
+      this._releaseSprite(this._fxPool, this._maxFxPool, s.fxParticles[i]?.sprite);
+    }
+    s.fxParticles.length = 0;
+
+    for (let i = 0; i < s.floorDecals.length; i += 1) {
+      this._releaseSprite(this._decalPool, this._maxDecalPool, s.floorDecals[i]?.sprite);
+    }
+    s.floorDecals.length = 0;
+
+    for (let i = 0; i < s.floatingTexts.length; i += 1) {
+      this._releaseText(s.floatingTexts[i]?.text);
+    }
+    s.floatingTexts.length = 0;
+  }
+
+  clearPools() {
+    this.releaseActiveCues();
+    while (this._fxPool.length > 0) this._fxPool.pop()?.destroy?.();
+    while (this._decalPool.length > 0) this._decalPool.pop()?.destroy?.();
+    while (this._textPool.length > 0) this._textPool.pop()?.destroy?.();
   }
 
   spawnSparks(x, y, colorHex, count) {
     const s = this.scene;
     for (let i = 0; i < count; i += 1) {
+      while (s.fxParticles.length >= this._maxActiveFx) {
+        const oldest = s.fxParticles.shift();
+        this._releaseSprite(this._fxPool, this._maxFxPool, oldest?.sprite);
+      }
       const angle = Math.random() * Math.PI * 2;
       const speed = 55 + Math.random() * 135;
       const key = i % 2 === 0 ? 'fx_spark' : 'fx_circle';
-      const sprite = s.add.image(x, y, key).setDepth(19).setTint(colorHex);
-      sprite.setBlendMode?.(Phaser.BlendModes.ADD);
+      const sprite = this._acquireFxSprite(x, y, key, 19, colorHex, Phaser.BlendModes.ADD);
       const targetSize = 18 + Math.random() * 14;
       const scale = targetSize / (sprite.width || 512);
       sprite.setScale(scale);
@@ -48,9 +209,13 @@ export class VfxSystem {
   spawnSmoke(x, y, colorHex, count) {
     const s = this.scene;
     for (let i = 0; i < count; i += 1) {
+      while (s.fxParticles.length >= this._maxActiveFx) {
+        const oldest = s.fxParticles.shift();
+        this._releaseSprite(this._fxPool, this._maxFxPool, oldest?.sprite);
+      }
       const angle = Math.random() * Math.PI * 2;
       const speed = 22 + Math.random() * 48;
-      const sprite = s.add.image(x, y, 'fx_smoke').setDepth(18).setTint(colorHex);
+      const sprite = this._acquireFxSprite(x, y, 'fx_smoke', 18, colorHex, Phaser.BlendModes.NORMAL);
       const targetSize = 20 + Math.random() * 14;
       const scale = targetSize / (sprite.width || 512);
       sprite.setScale(scale);
@@ -71,8 +236,11 @@ export class VfxSystem {
 
   spawnFlare(x, y, colorHex, targetSize = 44) {
     const s = this.scene;
-    const sprite = s.add.image(x, y, 'fx_flare').setDepth(20).setTint(colorHex);
-    sprite.setBlendMode?.(Phaser.BlendModes.ADD);
+    while (s.fxParticles.length >= this._maxActiveFx) {
+      const oldest = s.fxParticles.shift();
+      this._releaseSprite(this._fxPool, this._maxFxPool, oldest?.sprite);
+    }
+    const sprite = this._acquireFxSprite(x, y, 'fx_flare', 20, colorHex, Phaser.BlendModes.ADD);
     const scale = targetSize / (sprite.width || 512);
     sprite.setScale(scale);
     s.fxParticles.push({
@@ -90,7 +258,7 @@ export class VfxSystem {
     const s = this.scene;
     while (s.floorDecals.length >= MAX_FLOOR_DECALS) {
       const oldest = s.floorDecals.shift();
-      oldest?.sprite?.destroy?.();
+      this._releaseSprite(this._decalPool, this._maxDecalPool, oldest?.sprite);
     }
 
     const key = SPLAT_KEYS[Math.floor(Math.random() * SPLAT_KEYS.length)];
@@ -103,12 +271,7 @@ export class VfxSystem {
           : kind === 'spoiled_soda' || kind === 'weeping_mannequin'
             ? 44
             : 38;
-    const sprite = s.add
-      .image(x, y, key)
-      .setDepth(3)
-      .setTint(color)
-      .setAlpha(0.45)
-      .setRotation(Math.random() * Math.PI * 2);
+    const sprite = this._acquireDecalSprite(x, y, key, color, Math.random() * Math.PI * 2);
     sprite.setScale(targetSize / (sprite.width || 256));
 
     s.floorDecals.push({
@@ -121,9 +284,9 @@ export class VfxSystem {
 
   spawnFloatingText(x, y, label, color, opts = {}) {
     const s = this.scene;
-    while (s.floatingTexts.length >= 34) {
+    while (s.floatingTexts.length >= this._maxActiveTexts) {
       const oldest = s.floatingTexts.shift();
-      oldest?.text?.destroy?.();
+      this._releaseText(oldest?.text);
     }
 
     const fontSize = Number(opts?.fontSize || 13);
@@ -131,19 +294,7 @@ export class VfxSystem {
     const ttlMs = Number(opts?.ttlMs || 560);
     const vy = Number(opts?.vy ?? -38);
 
-    const text = s.add
-      .text(x, y, label, {
-        fontFamily: 'system-ui, -apple-system, sans-serif',
-        fontSize: `${fontSize}px`,
-        fontStyle: 'bold',
-        color,
-        stroke: '#0f172a',
-        strokeThickness: fontSize >= 16 ? 4 : 3,
-      })
-      .setOrigin(0.5)
-      .setDepth(21);
-
-    text.setScale?.(scalePop);
+    const text = this._acquireFloatingText(x, y, label, color, fontSize, scalePop);
 
     s.floatingTexts.push({
       text,
@@ -205,8 +356,12 @@ export class VfxSystem {
     const py = s.player?.y ?? 0;
     const dx = s.activePortal.x - px;
     const dy = s.activePortal.y - py;
-    const halfViewW = VIEWPORT_CONFIG.width / (CAMERA_CONFIG.combatZoom * 2) - 42;
-    const halfViewH = VIEWPORT_CONFIG.height / (CAMERA_CONFIG.combatZoom * 2) - 42;
+    const cam = s.cameras?.main;
+    const camW = cam?.width > 0 ? cam.width : VIEWPORT_CONFIG.width;
+    const camH = cam?.height > 0 ? cam.height : VIEWPORT_CONFIG.height;
+    const camZoom = cam?.zoom > 0 ? cam.zoom : CAMERA_CONFIG.combatZoom;
+    const halfViewW = Math.max(48, camW / (camZoom * 2) - 42);
+    const halfViewH = Math.max(48, camH / (camZoom * 2) - 42);
 
     if (Math.abs(dx) > halfViewW || Math.abs(dy) > halfViewH) {
       const angle = Math.atan2(dy, dx);
@@ -270,11 +425,13 @@ export class VfxSystem {
     const s = this.scene;
     const dtSec = deltaMs / 1000;
 
-    const nextParticles = [];
-    for (const p of s.fxParticles) {
+    const particles = s.fxParticles;
+    let writeParticles = 0;
+    for (let i = 0; i < particles.length; i += 1) {
+      const p = particles[i];
       p.ttlMs -= deltaMs;
       if (p.ttlMs <= 0) {
-        p.sprite.destroy();
+        this._releaseSprite(this._fxPool, this._maxFxPool, p.sprite);
         continue;
       }
       p.sprite.x += p.vx * dtSec;
@@ -284,28 +441,32 @@ export class VfxSystem {
       }
       const ratio = Math.max(0, p.ttlMs / p.maxTtlMs);
       p.sprite.setAlpha(ratio * (p.startAlpha ?? 1));
-      nextParticles.push(p);
+      particles[writeParticles++] = p;
     }
-    s.fxParticles = nextParticles;
+    particles.length = writeParticles;
 
-    const nextDecals = [];
-    for (const decal of s.floorDecals) {
+    const decals = s.floorDecals;
+    let writeDecals = 0;
+    for (let i = 0; i < decals.length; i += 1) {
+      const decal = decals[i];
       decal.ttlMs -= deltaMs;
       if (decal.ttlMs <= 0) {
-        decal.sprite.destroy();
+        this._releaseSprite(this._decalPool, this._maxDecalPool, decal.sprite);
         continue;
       }
       const ratio = Math.max(0, decal.ttlMs / decal.maxTtlMs);
       decal.sprite.setAlpha(ratio * decal.startAlpha);
-      nextDecals.push(decal);
+      decals[writeDecals++] = decal;
     }
-    s.floorDecals = nextDecals;
+    decals.length = writeDecals;
 
-    const nextTexts = [];
-    for (const ft of s.floatingTexts) {
+    const texts = s.floatingTexts;
+    let writeTexts = 0;
+    for (let i = 0; i < texts.length; i += 1) {
+      const ft = texts[i];
       ft.ttlMs -= deltaMs;
       if (ft.ttlMs <= 0) {
-        ft.text.destroy();
+        this._releaseText(ft.text);
         continue;
       }
       const elapsedRatio = 1 - ft.ttlMs / ft.maxTtlMs;
@@ -318,12 +479,15 @@ export class VfxSystem {
       }
       ft.text.y += ft.vy * dtSec;
       ft.text.setAlpha(Math.max(0, ft.ttlMs / ft.maxTtlMs));
-      nextTexts.push(ft);
+      texts[writeTexts++] = ft;
     }
-    s.floatingTexts = nextTexts;
+    texts.length = writeTexts;
+
+    const livingEnemies = s._getLivingEnemies();
 
     s.telegraphGraphics.clear();
-    for (const enemy of s._getLivingEnemies()) {
+    for (let i = 0; i < livingEnemies.length; i += 1) {
+      const enemy = livingEnemies[i];
       if (enemy.enemyType === 'spoiled_soda' && enemy.aiState === 'windup') {
         this.drawDashTelegraph(enemy.x, enemy.y, enemy.chargeAngle, 240, 0xef4444);
       } else if (enemy.enemyType === 'spill_spitter' && enemy.aiState === 'windup') {
@@ -346,7 +510,8 @@ export class VfxSystem {
     }
 
     s.cueGraphics.clear();
-    for (const enemy of s._getLivingEnemies()) {
+    for (let i = 0; i < livingEnemies.length; i += 1) {
+      const enemy = livingEnemies[i];
       if (enemy.enemyType === 'frozen_meal') {
         const pulse = 0.45 + 0.2 * Math.sin(s.combatTimeElapsed * 5 + enemy.x * 0.05);
         s.cueGraphics.lineStyle(2, 0x0ea5e9, pulse);
@@ -357,8 +522,10 @@ export class VfxSystem {
       }
     }
 
-    const nextArcs = [];
-    for (const arc of s.activeArcCues) {
+    const arcs = s.activeArcCues;
+    let writeArcs = 0;
+    for (let i = 0; i < arcs.length; i += 1) {
+      const arc = arcs[i];
       arc.ttlMs -= deltaMs;
       if (arc.ttlMs <= 0) continue;
       const alpha = arc.ttlMs / arc.maxTtlMs;
@@ -381,12 +548,14 @@ export class VfxSystem {
       s.cueGraphics.arc(arc.x, arc.y, arc.range * 0.86, arc.angle - arc.halfArc * 0.9, arc.angle + arc.halfArc * 0.9, false);
       s.cueGraphics.strokePath();
 
-      nextArcs.push(arc);
+      arcs[writeArcs++] = arc;
     }
-    s.activeArcCues = nextArcs;
+    arcs.length = writeArcs;
 
-    const nextBeams = [];
-    for (const beam of s.activeBeamCues) {
+    const beams = s.activeBeamCues;
+    let writeBeams = 0;
+    for (let i = 0; i < beams.length; i += 1) {
+      const beam = beams[i];
       beam.ttlMs -= deltaMs;
       if (beam.ttlMs <= 0) continue;
       const alpha = beam.ttlMs / beam.maxTtlMs;
@@ -401,21 +570,23 @@ export class VfxSystem {
       s.cueGraphics.fillCircle(beam.x1, beam.y1, 4.5);
       s.cueGraphics.fillStyle(0xf87171, alpha * 0.9);
       s.cueGraphics.fillCircle(beam.x2, beam.y2, 5.5);
-      nextBeams.push(beam);
+      beams[writeBeams++] = beam;
     }
-    s.activeBeamCues = nextBeams;
+    beams.length = writeBeams;
 
-    const nextRings = [];
-    for (const ring of s.activeRingCues) {
+    const rings = s.activeRingCues;
+    let writeRings = 0;
+    for (let i = 0; i < rings.length; i += 1) {
+      const ring = rings[i];
       ring.ttlMs -= deltaMs;
       if (ring.ttlMs <= 0) continue;
       const progress = 1 - ring.ttlMs / ring.maxTtlMs;
       const grow = ring.maxGrow ?? 20;
       s.cueGraphics.lineStyle(ring.lineWidth ?? 3, ring.color, 1 - progress);
       s.cueGraphics.strokeCircle(ring.x, ring.y, ring.radius + progress * grow);
-      nextRings.push(ring);
+      rings[writeRings++] = ring;
     }
-    s.activeRingCues = nextRings;
+    rings.length = writeRings;
 
     this.renderPortalVisuals();
   }

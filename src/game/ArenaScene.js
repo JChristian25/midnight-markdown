@@ -82,6 +82,7 @@ export class ArenaScene extends Phaser.Scene {
     this._aimMode = 'keyboard';
     this.lightFlashes = [];
     this.lightPhaseSec = 0;
+    this._titleLightAccumMs = 48;
     this.darknessCanvasTex = null;
     this.darknessOverlay = null;
     this.lightTintCanvasTex = null;
@@ -177,6 +178,8 @@ export class ArenaScene extends Phaser.Scene {
     this._domUnlockHandler = null;
 
     this.virtualInput = { moveX: 0, moveY: 0 };
+    this._lastTouchInputAt = 0;
+    this._onScaleResize = null;
     this.dashCooldownMs = 0;
     this.dashCooldownMaxMs = DASH_FLARE_CONFIG.cooldownMs;
     this.dashActiveMs = 0;
@@ -349,6 +352,8 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     this._subscribeBus();
+    this._onScaleResize = (gameSize) => this._handleViewportResize(gameSize);
+    this.scale?.on?.('resize', this._onScaleResize);
     this.events.on(Phaser.Scenes.Events.POST_UPDATE, this._onPostUpdate, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this._onSceneTeardown());
     this.events.once(Phaser.Scenes.Events.DESTROY, () => this._onSceneTeardown());
@@ -391,10 +396,28 @@ export class ArenaScene extends Phaser.Scene {
     const my = Number(input?.moveY) || 0;
     this.virtualInput.moveX = Math.max(-1, Math.min(1, mx));
     this.virtualInput.moveY = Math.max(-1, Math.min(1, my));
+    if (this.virtualInput.moveX !== 0 || this.virtualInput.moveY !== 0) {
+      this._lastTouchInputAt = Date.now();
+      this._aimMode = 'keyboard';
+    }
   }
 
   _onPointerMove(pointer) {
     if (!pointer || this.introActive || !this.combatActive || !this.player) return;
+    const isTouch = Boolean(pointer.wasTouch || pointer.event?.pointerType === 'touch');
+    if (isTouch) {
+      this._lastTouchInputAt = Date.now();
+      // Only let touch aim when actively dragging on canvas (not lifted or simulated)
+      if (!pointer.isDown) {
+        return;
+      }
+    } else if (
+      Date.now() - this._lastTouchInputAt < 750 ||
+      this.virtualInput.moveX !== 0 ||
+      this.virtualInput.moveY !== 0
+    ) {
+      return;
+    }
     this._aimMode = 'mouse';
     const targetAngle = this._computePointerAimAngle(pointer);
     if (Number.isFinite(targetAngle)) {
@@ -419,6 +442,10 @@ export class ArenaScene extends Phaser.Scene {
 
   _onSceneTeardown() {
     this.events.off(Phaser.Scenes.Events.POST_UPDATE, this._onPostUpdate, this);
+    if (this._onScaleResize) {
+      this.scale?.off?.('resize', this._onScaleResize);
+      this._onScaleResize = null;
+    }
     if (this._domUnlockHandler && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('pointerdown', this._domUnlockHandler);
       window.removeEventListener('keydown', this._domUnlockHandler);
@@ -429,6 +456,7 @@ export class ArenaScene extends Phaser.Scene {
     this.bgm.destroy();
     this._destroyIntroSpeech();
     this._clearCombatEntities();
+    this.vfx?.clearPools?.();
     for (const spr of this.weaponMountSprites.values()) {
       spr?.destroy?.();
     }
@@ -459,16 +487,61 @@ export class ArenaScene extends Phaser.Scene {
     this.cameras?.main?.setBackgroundColor?.(floorCfg.floorBase);
   }
 
+  _getResponsiveZoom(baseZoom, widthOverride = 0, heightOverride = 0) {
+    const cam = this.cameras?.main;
+    const camW =
+      widthOverride > 0
+        ? widthOverride
+        : cam?.width > 0
+          ? cam.width
+          : VIEWPORT_CONFIG.width;
+    const camH =
+      heightOverride > 0
+        ? heightOverride
+        : cam?.height > 0
+          ? cam.height
+          : VIEWPORT_CONFIG.height;
+    const aspect = camW / Math.max(1, camH);
+    if (aspect >= 1.05) {
+      return baseZoom;
+    }
+    const mult = Math.min(1.85, Math.max(1.0, Math.sqrt(1.15 / Math.max(0.35, aspect))));
+    return Number((baseZoom * mult).toFixed(3));
+  }
+
+  _handleViewportResize(gameSize) {
+    const cam = this.cameras?.main;
+    if (!cam) return;
+    const width =
+      Number(gameSize?.width) > 0
+        ? Number(gameSize.width)
+        : cam.width || VIEWPORT_CONFIG.width;
+    const height =
+      Number(gameSize?.height) > 0
+        ? Number(gameSize.height)
+        : cam.height || VIEWPORT_CONFIG.height;
+    if (width > 0 && height > 0) {
+      this.cameras?.resize?.(width, height);
+    }
+    if (!this.introActive) {
+      const baseZoom = this.combatActive ? CAMERA_CONFIG.combatZoom : CAMERA_CONFIG.previewZoom;
+      cam.setZoom?.(this._getResponsiveZoom(baseZoom, width, height));
+    }
+    this.lightingRenderer?.syncViewportSize?.();
+    this._renderDarknessOverlay();
+  }
+
   _setPreviewCamera(instant = false) {
     const cam = this.cameras?.main;
     if (!cam) return;
     this._syncCameraBackground();
     cam.stopFollow?.();
     cam.centerOn?.(this.player?.x ?? SPAWN_PLAZA_CENTER.x, this.player?.y ?? SPAWN_PLAZA_CENTER.y);
+    const targetZoom = this._getResponsiveZoom(CAMERA_CONFIG.previewZoom);
     if (instant || !cam.zoomTo) {
-      cam.setZoom?.(CAMERA_CONFIG.previewZoom);
+      cam.setZoom?.(targetZoom);
     } else {
-      cam.zoomTo(CAMERA_CONFIG.previewZoom, 240, 'Sine.easeOut', true);
+      cam.zoomTo(targetZoom, 240, 'Sine.easeOut', true);
     }
   }
 
@@ -485,10 +558,11 @@ export class ArenaScene extends Phaser.Scene {
         CAMERA_CONFIG.followLerp
       );
     }
+    const targetZoom = this._getResponsiveZoom(CAMERA_CONFIG.combatZoom);
     if (cam.zoomTo) {
-      cam.zoomTo(CAMERA_CONFIG.combatZoom, 260, 'Sine.easeOut', true);
+      cam.zoomTo(targetZoom, 260, 'Sine.easeOut', true);
     } else {
-      cam.setZoom?.(CAMERA_CONFIG.combatZoom);
+      cam.setZoom?.(targetZoom);
     }
   }
 
@@ -604,20 +678,24 @@ export class ArenaScene extends Phaser.Scene {
     this.flareFlashMs = 0;
     this.virtualInput = { moveX: 0, moveY: 0 };
 
-    for (const pt of this.fxParticles) {
-      pt.sprite?.destroy?.();
-    }
-    this.fxParticles = [];
+    if (this.vfx?.releaseActiveCues) {
+      this.vfx.releaseActiveCues();
+    } else {
+      for (const pt of this.fxParticles) {
+        pt.sprite?.destroy?.();
+      }
+      this.fxParticles = [];
 
-    for (const decal of this.floorDecals) {
-      decal.sprite?.destroy?.();
-    }
-    this.floorDecals = [];
+      for (const decal of this.floorDecals) {
+        decal.sprite?.destroy?.();
+      }
+      this.floorDecals = [];
 
-    for (const ft of this.floatingTexts) {
-      ft.text?.destroy?.();
+      for (const ft of this.floatingTexts) {
+        ft.text?.destroy?.();
+      }
+      this.floatingTexts = [];
     }
-    this.floatingTexts = [];
 
     this.telegraphGraphics?.clear();
     this.cueGraphics?.clear();
@@ -823,6 +901,7 @@ export class ArenaScene extends Phaser.Scene {
     this.flashlightOn = false;
 
     if (this.player) {
+      this._resetPlayerVisuals();
       this.facingAngle = 0;
       this.aimAngle = 0;
       this.player.setPosition(INTRO_WALK_START.x, INTRO_WALK_START.y);
@@ -912,6 +991,7 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     this._syncPlayerStats(payload?.playerState || null);
+    this._resetPlayerVisuals();
     if (!this.loadedChunks.size) {
       this._rebuildWorldAtSpawn(this.floorId, this.floorNumber, this.floorSeed);
     }
@@ -1094,18 +1174,49 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
+  _resetPlayerVisuals() {
+    if (!this.player) return;
+    this.tweens?.killTweensOf?.(this.player);
+    this.player.clearTint?.();
+    this.player.setAngle?.(0);
+    this.player.setScale?.(1);
+    this.player.setAlpha?.(1);
+  }
+
   _handleRunEnded(payload = {}) {
     this.cutsceneDirector.resetAtmosphereState();
     this.introActive = false;
     this._destroyIntroSpeech();
     this._handlePauseState();
-    this.darknessAlpha = 0;
+    this.darknessAlpha = payload?.outcome === 'gameover' ? 0.74 : 0;
     this.flashlightOn = false;
-    this._setPreviewCamera(false);
-    this.bgm.setMode('gameover');
+    const cam = this.cameras?.main;
     if (payload?.outcome === 'gameover') {
+      cam?.flash?.(360, 185, 28, 28, true);
+      cam?.shake?.(420, 0.015);
+      const baseZoom = this._getResponsiveZoom(CAMERA_CONFIG.combatZoom);
+      if (cam?.zoomTo) {
+        cam.zoomTo(baseZoom * 1.18, 920, 'Cubic.easeOut', true);
+      } else {
+        cam?.setZoom?.(baseZoom * 1.18);
+      }
+      if (this.player) {
+        this.player.setTint?.(0xdc2626);
+        this.tweens?.add?.({
+          targets: this.player,
+          angle: -22,
+          scaleX: 0.92,
+          scaleY: 0.78,
+          alpha: 0.72,
+          duration: 460,
+          ease: 'Cubic.easeOut',
+        });
+      }
       this.sfx.playGameOver();
+    } else {
+      this._setPreviewCamera(false);
     }
+    this.bgm.setMode('gameover');
     this._renderDarknessOverlay();
     this._renderEnemyEyeGlows();
   }
@@ -1117,6 +1228,7 @@ export class ArenaScene extends Phaser.Scene {
     this._destroyIntroSpeech();
     this._handlePauseState();
     this._clearCombatEntities();
+    this._resetPlayerVisuals();
     this.combatTimeElapsed = 0;
     this.waveTimeRemaining = 0;
     this.bossesSpawned = 0;
@@ -1386,6 +1498,17 @@ export class ArenaScene extends Phaser.Scene {
   update(_time, delta) {
     if (this.isPaused) return;
 
+    // Skip idle canvas work while fullscreen Hub or Admin overlays cover the menu
+    if (
+      !this.combatActive &&
+      !this.introActive &&
+      typeof document !== 'undefined' &&
+      (document.getElementById('hub-root')?.classList?.contains('is-open') ||
+        document.getElementById('admin-root')?.classList?.contains('is-open'))
+    ) {
+      return;
+    }
+
     const clampedDeltaMs = Math.min(Math.max(delta || 0, 0), 100);
     this.lightPhaseSec += clampedDeltaMs / 1000;
 
@@ -1393,14 +1516,16 @@ export class ArenaScene extends Phaser.Scene {
       this._updateIntroSequence(clampedDeltaMs);
       this._updateLightFlashes(clampedDeltaMs);
       this._updateVisualCues(clampedDeltaMs);
+      this._updateWeaponMounts(clampedDeltaMs);
+      this._renderBumperIndicator();
+      this._renderShadows();
+      this._renderDarknessOverlay();
+      this._renderEnemyEyeGlows();
+      return;
     }
 
-    this._updateWeaponMounts(clampedDeltaMs);
-    this._renderBumperIndicator();
-    this._renderShadows();
-
     if (!this.combatActive) {
-      if (!this.introActive && this.runState?.phase === 'title') {
+      if (this.runState?.phase === 'title') {
         this._titlePanSec += clampedDeltaMs / 1000;
         const cam = this.cameras?.main;
         if (cam) {
@@ -1408,11 +1533,32 @@ export class ArenaScene extends Phaser.Scene {
           const cy = SPAWN_PLAZA_CENTER.y + Math.cos(this._titlePanSec * 0.18) * 72;
           cam.centerOn?.(cx, cy);
         }
+        this._titleLightAccumMs += clampedDeltaMs;
+        if (this._titleLightAccumMs >= 48) {
+          this._titleLightAccumMs = 0;
+          this._renderShadows();
+          this._renderDarknessOverlay();
+          this._renderEnemyEyeGlows();
+        }
+        return;
       }
-      this._renderDarknessOverlay();
-      this._renderEnemyEyeGlows();
+
+      // Gameover / draft idle: decay active sparks/flashes cleanly without running heavy raycasts
+      if (
+        this.lightFlashes.length > 0 ||
+        this.fxParticles.length > 0 ||
+        this.floatingTexts.length > 0 ||
+        this.activeRingCues.length > 0
+      ) {
+        this._updateLightFlashes(clampedDeltaMs);
+        this._updateVisualCues(clampedDeltaMs);
+      }
       return;
     }
+
+    this._updateWeaponMounts(clampedDeltaMs);
+    this._renderBumperIndicator();
+    this._renderShadows();
 
     const realDeltaMs = clampedDeltaMs;
     if (this._postIntroSpaceGuardMs > 0) {
@@ -1578,16 +1724,23 @@ export class ArenaScene extends Phaser.Scene {
     if (this._aimMode === 'mouse') {
       const pointer = this.input?.activePointer;
       if (pointer) {
-        const targetAngle = this._computePointerAimAngle(pointer);
-        if (Number.isFinite(targetAngle)) {
-          this.aimAngle = Phaser.Math.Angle.RotateTo(
-            this.aimAngle,
-            targetAngle,
-            Math.max(0.18, (deltaMs / 1000) * 18)
-          );
+        const isTouch = Boolean(pointer.wasTouch || pointer.event?.pointerType === 'touch');
+        if (isTouch && !pointer.isDown) {
+          this._aimMode = 'keyboard';
+        } else {
+          const targetAngle = this._computePointerAimAngle(pointer);
+          if (Number.isFinite(targetAngle)) {
+            this.aimAngle = Phaser.Math.Angle.RotateTo(
+              this.aimAngle,
+              targetAngle,
+              Math.max(0.18, (deltaMs / 1000) * 18)
+            );
+          }
+          return;
         }
+      } else {
+        return;
       }
-      return;
     }
 
     this.aimAngle = Phaser.Math.Angle.RotateTo(
