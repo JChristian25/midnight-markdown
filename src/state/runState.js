@@ -213,6 +213,7 @@ export class RunState {
     this.bgmMuted = false;
     this.sfxVolume = AUDIO_DEFAULTS.sfxVolume;
     this.bgmVolume = AUDIO_DEFAULTS.bgmVolume;
+    this.touchControlsMode = 'auto';
 
     this._loadMetaProfile();
 
@@ -308,6 +309,13 @@ export class RunState {
       if (Number.isFinite(parsed.bgmVolume)) {
         this.bgmVolume = Math.max(0, Math.min(1, Number(parsed.bgmVolume)));
       }
+      if (
+        parsed.touchControlsMode === 'auto' ||
+        parsed.touchControlsMode === 'on' ||
+        parsed.touchControlsMode === 'off'
+      ) {
+        this.touchControlsMode = parsed.touchControlsMode;
+      }
     } catch {
       // Fall back cleanly to in-memory meta state
     }
@@ -329,6 +337,7 @@ export class RunState {
         bgmMuted: this.bgmMuted,
         sfxVolume: this.sfxVolume,
         bgmVolume: this.bgmVolume,
+        touchControlsMode: this.touchControlsMode,
       };
       window.localStorage.setItem(META_STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -1816,6 +1825,30 @@ export class RunState {
   }
 
   /**
+   * Sets persisted touch controls mode ('auto' | 'on' | 'off').
+   */
+  setTouchControlsMode(mode) {
+    const normalized =
+      mode === 'on' || mode === 'off' || mode === 'auto' ? mode : 'auto';
+    if (this.touchControlsMode === normalized) return;
+    this.touchControlsMode = normalized;
+    this._saveMetaProfile();
+    this._emitStateChanged();
+  }
+
+  /**
+   * Cycles touch controls mode ('auto' -> 'on' -> 'off' -> 'auto').
+   */
+  cycleTouchControlsMode() {
+    const order = ['auto', 'on', 'off'];
+    const idx = order.indexOf(this.touchControlsMode);
+    const next = order[(idx + 1) % order.length];
+    this.setTouchControlsMode(next);
+    this._emitUiSfx('click');
+    return next;
+  }
+
+  /**
    * Returns current permanent + in-run power context for adaptive difficulty.
    */
   getPowerContext() {
@@ -1920,6 +1953,7 @@ export class RunState {
       bgmMuted: this.bgmMuted,
       sfxVolume: this.sfxVolume,
       bgmVolume: this.bgmVolume,
+      touchControlsMode: this.touchControlsMode,
     };
   }
 

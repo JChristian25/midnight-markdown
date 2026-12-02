@@ -24,12 +24,15 @@ export function createGame({ parent, bus, runState } = {}) {
     audio: {
       disableWebAudio: false,
     },
+    input: {
+      activePointers: 3,
+    },
     render: {
       antialias: true,
       roundPixels: false,
     },
     scale: {
-      mode: Phaser.Scale.FIT,
+      mode: Phaser.Scale.EXPAND,
       autoCenter: Phaser.Scale.CENTER_BOTH,
     },
     physics: {

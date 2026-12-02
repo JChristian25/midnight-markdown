@@ -63,9 +63,8 @@ export class HudOverlay {
     this._lastBuffsKey = '';
     this._lastSfxMuted = null;
     this._lastBgmMuted = null;
-    this._radarCollapsed =
-      typeof window !== 'undefined' &&
-      Boolean(window.matchMedia?.('(max-width: 760px), (pointer: coarse)')?.matches);
+    this._radarUserToggled = false;
+    this._radarCollapsed = this._shouldDefaultCollapseRadar();
     this._radarBox?.classList.toggle('is-collapsed', this._radarCollapsed);
     this._lastRadarData = null;
     this._toastTimers = new Set();
@@ -128,8 +127,21 @@ export class HudOverlay {
     this._skipIntroBtn.addEventListener('click', this._onSkipIntroClick);
     this._pauseBtn.addEventListener('click', this._onPauseClick);
     this._radarToggleBtn?.addEventListener('click', this._onRadarToggleClick);
+    this._onWindowResize = () => {
+      if (this._radarUserToggled) return;
+      const shouldCollapse = this._shouldDefaultCollapseRadar();
+      if (shouldCollapse !== this._radarCollapsed) {
+        this._radarCollapsed = shouldCollapse;
+        this._radarBox?.classList.toggle('is-collapsed', this._radarCollapsed);
+        if (!this._radarCollapsed && this._lastRadarData) {
+          this._drawMinimap(this._lastRadarData);
+        }
+      }
+    };
+
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this._onMapKeyDown);
+      window.addEventListener('resize', this._onWindowResize);
     }
 
     this._unsubs = [
@@ -1060,10 +1072,21 @@ export class HudOverlay {
     });
   }
 
+  _shouldDefaultCollapseRadar() {
+    if (typeof window === 'undefined') return false;
+    const mq = Boolean(
+      window.matchMedia?.('(max-width: 760px), (max-height: 520px), (pointer: coarse)')?.matches
+    );
+    const w = Number(window.innerWidth) || 0;
+    const h = Number(window.innerHeight) || 0;
+    return mq || (w > 0 && w <= 760) || (h > 0 && h <= 520);
+  }
+
   /**
    * Toggles compact/expanded state of the bottom-right store radar map.
    */
   _toggleRadar() {
+    this._radarUserToggled = true;
     this._radarCollapsed = !this._radarCollapsed;
     this._radarBox?.classList.toggle('is-collapsed', this._radarCollapsed);
     if (!this._radarCollapsed && this._lastRadarData) {
@@ -1302,6 +1325,7 @@ export class HudOverlay {
     this._radarToggleBtn?.removeEventListener('click', this._onRadarToggleClick);
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onMapKeyDown);
+      window.removeEventListener('resize', this._onWindowResize);
     }
     this.el.remove();
   }
