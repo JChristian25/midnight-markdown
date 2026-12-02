@@ -289,6 +289,24 @@ export class TitleScreen {
         return;
       }
 
+      if (action === 'cycle-touch-controls') {
+        this.runState.cycleTouchControlsMode?.();
+        return;
+      }
+
+      if (action === 'open-hub') {
+        const screen = actionEl.dataset.hubTarget || 'profile';
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+        this.bus?.emit('ui:open_hub', { screen });
+        return;
+      }
+
+      if (action === 'open-admin') {
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+        this.bus?.emit('ui:open_admin', { module: 'overview' });
+        return;
+      }
+
       if (action === 'toggle-mixer') {
         this._mixerOpen = !this._mixerOpen;
         this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
@@ -326,6 +344,18 @@ export class TitleScreen {
 
     this._onKeyDown = (event) => {
       if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (typeof document !== 'undefined') {
+        const tag = event.target?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) {
+          return;
+        }
+        if (
+          document.getElementById('hub-root')?.classList?.contains('is-open') ||
+          document.getElementById('admin-root')?.classList?.contains('is-open')
+        ) {
+          return;
+        }
+      }
       const snap = this.runState.getSnapshot();
       if (snap.phase !== 'title' || this._isLaunching) return;
 
@@ -645,6 +675,8 @@ export class TitleScreen {
         ? `BEST ${formatTime(lifetime.bestTimeSec)} · ${lifetime.runsCompleted} SHIFTS · ${stampIconHtml} ${stamps}`
         : `PUREGOLD BRANCH #13 · NIGHT SHIFT 12:00 AM → 06:00 AM · ${stampIconHtml} ${stamps}`;
 
+    const touchMode = state.touchControlsMode || 'auto';
+    const touchClass = touchMode === 'off' ? ' is-off' : ' is-on';
     const audioDrawer = this._mixerOpen
       ? `
         <div class="mm-ink-audio-drawer" data-testid="menu-audio-mixer">
@@ -663,6 +695,13 @@ export class TitleScreen {
               data-testid="menu-sfx-toggle"
               aria-pressed="${String(!sfxOn)}"
             >SFX: ${sfxOn ? 'ON' : 'OFF'}</button>
+            <button
+              type="button"
+              class="mm-ink-mini-btn mm-ink-mini-btn--full${touchClass}"
+              data-action="cycle-touch-controls"
+              data-testid="menu-touch-toggle"
+              aria-pressed="${String(touchMode === 'on')}"
+            >📱 TOUCH UI: ${touchMode.toUpperCase()}</button>
           </div>
           <div class="mm-mixer-row">
             <span class="mm-mixer-label">MUSIC</span>
@@ -853,6 +892,40 @@ export class TitleScreen {
               >SFX ${sfxOn ? 'ON' : 'OFF'}</button>
             `
             }
+            <button
+              type="button"
+              class="mm-ink-util mm-ink-util--hub"
+              data-action="open-hub"
+              data-hub-target="profile"
+              data-testid="menu-open-hub-btn"
+            >CLERK HUB</button>
+            <button
+              type="button"
+              class="mm-ink-util"
+              data-action="open-hub"
+              data-hub-target="inventory"
+              data-testid="menu-open-inventory-btn"
+            >CASE</button>
+            <button
+              type="button"
+              class="mm-ink-util"
+              data-action="open-hub"
+              data-hub-target="leaderboards"
+              data-testid="menu-open-lb-btn"
+            >RANKS</button>
+            <button
+              type="button"
+              class="mm-ink-util"
+              data-action="open-hub"
+              data-hub-target="daily-challenges"
+              data-testid="menu-open-daily-btn"
+            >DAILIES</button>
+            <button
+              type="button"
+              class="mm-ink-util mm-ink-util--admin"
+              data-action="open-admin"
+              data-testid="menu-open-admin-btn"
+            >STORE OPS</button>
             <button
               type="button"
               class="mm-ink-util"
@@ -1155,7 +1228,16 @@ export class TitleScreen {
             <span class="mm-manual-kicker">PUREGOLD #13 // ARCHIVES &amp; THREAT LOG</span>
             <h1 class="mm-manual-title">SHIFT LOG &amp; BESTIARY</h1>
           </div>
-          <span class="mm-stamp-counter"><img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" /> ${state.stamps ?? 0} STAMPS</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button
+              type="button"
+              class="mm-ink-util mm-ink-util--hub"
+              data-action="open-hub"
+              data-hub-target="bestiary"
+              data-testid="handbook-open-full-archive-btn"
+            >FULL ARCHIVE &amp; ANALYTICS →</button>
+            <span class="mm-stamp-counter"><img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" /> ${state.stamps ?? 0} STAMPS</span>
+          </div>
         </header>
 
         <nav class="mm-handbook-tabs" role="tablist" aria-label="Handbook Sections">
@@ -1498,6 +1580,7 @@ export class TitleScreen {
       this._isFullscreen,
       Boolean(state.bgmMuted),
       Boolean(state.sfxMuted),
+      state.touchControlsMode || 'auto',
       state.stamps,
       upgradesKey,
       state.lifetimeStats?.runsCompleted || 0,

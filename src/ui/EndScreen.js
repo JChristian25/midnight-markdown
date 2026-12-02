@@ -12,9 +12,54 @@ import {
 import { EVENTS } from '../state/events.js';
 
 /**
- * Renders the end-of-shift summary as an authentic printed thermal supermarket
- * receipt with serrated tear edges, shift ledger metrics, final weapons & skills,
- * and a Play Again button.
+ * Derives a shift performance rank & verdict from end-of-run combat telemetry.
+ */
+function computeShiftGrade(state = {}) {
+  const timeSec = Math.max(0, Number(state.combatTimeElapsed) || 0);
+  const kills = Math.max(0, Number(state.kills) || 0);
+  const bosses = Math.max(0, Number(state.bossKills) || 0);
+  const loops = Math.max(1, (Number(state.timeLoopCount) || 0) + 1);
+  const score = timeSec + kills * 0.45 + bosses * 85 + (loops - 1) * 90;
+
+  if (score >= 420) {
+    return {
+      grade: 'S',
+      kicker: 'LEGENDARY CLOSER // TOP CLEARANCE',
+      title: 'NIGHT SHIFT IMMORTAL',
+    };
+  }
+  if (score >= 280) {
+    return {
+      grade: 'A',
+      kicker: 'SENIOR STOCKER // HIGH OUTPUT',
+      title: 'AISLE ENFORCER',
+    };
+  }
+  if (score >= 170) {
+    return {
+      grade: 'B',
+      kicker: 'SOLID SHIFT // ABOVE QUOTA',
+      title: 'CERTIFIED CLERK',
+    };
+  }
+  if (score >= 80) {
+    return {
+      grade: 'C',
+      kicker: 'SURVIVED INITIAL BLACKOUT',
+      title: 'PROBATIONARY SHIFT',
+    };
+  }
+  return {
+    grade: 'D',
+    kicker: 'EARLY FLOOR OVERRUN',
+    title: 'CLOCKED OUT EARLY',
+  };
+}
+
+/**
+ * Renders the end-of-shift Game Over stage harmonized with the Main Menu's
+ * painterly ink-spine, diagonal slashes, distressed torn-strip menu, and
+ * thermal supermarket shift receipt with choreographed entrance animations.
  */
 export class EndScreen {
   /**
@@ -26,28 +71,61 @@ export class EndScreen {
     this.bus = bus;
 
     this.el = document.createElement('div');
-    this.el.className = 'overlay-screen';
+    this.el.className = 'overlay-screen overlay-screen--end';
     this.el.dataset.screen = 'end';
+
+    this._rafId = null;
+    this._animatedRunKey = null;
+    this._lastPhase = null;
 
     this._onClick = (event) => {
       const btn = event.target.closest('[data-testid="play-again-btn"]');
       if (btn) {
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
         this.runState.resetToTitle();
         return;
       }
       const upgradesBtn = event.target.closest('[data-action="goto-upgrades"]');
       if (upgradesBtn) {
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
         this.bus?.emit('ui:title_view', 'upgrades');
         this.runState.resetToTitle();
         return;
       }
       const handbookBtn = event.target.closest('[data-action="goto-handbook"]');
       if (handbookBtn) {
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
         this.bus?.emit('ui:title_view', 'handbook');
         this.runState.resetToTitle();
+        return;
+      }
+      const dossierBtn = event.target.closest('[data-action="open-run-summary"]');
+      if (dossierBtn) {
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+        this.bus?.emit('ui:open_hub', { screen: 'run-summary' });
       }
     };
     this.el.addEventListener('click', this._onClick);
+
+    this._onKeyDown = (event) => {
+      if (this._lastPhase !== 'gameover' || event.repeat) return;
+      if (typeof document !== 'undefined') {
+        const hubOpen = document.querySelector('#hub-root')?.classList?.contains('is-open');
+        const adminOpen = document.querySelector('#admin-root')?.classList?.contains('is-open');
+        if (hubOpen || adminOpen) return;
+        const tag = document.activeElement?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      }
+      const key = event.key?.toLowerCase?.();
+      if (key === 'enter' || key === 'r') {
+        event.preventDefault();
+        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+        this.runState.resetToTitle();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', this._onKeyDown);
+    }
 
     this._unsub = this.bus.on(EVENTS.STATE_CHANGED, (state) => {
       this.render(state);
@@ -56,13 +134,21 @@ export class EndScreen {
     this.render(this.runState.getSnapshot());
   }
 
+  _cancelCounterAnimation() {
+    if (this._rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._rafId);
+    }
+    this._rafId = null;
+  }
+
   /**
    * Formats visited store floors into a compact thermal-receipt string.
    */
   _formatFloorsVisited(floorsVisited, floorNumber) {
-    const list = Array.isArray(floorsVisited) && floorsVisited.length > 0
-      ? floorsVisited
-      : ['main_market'];
+    const list =
+      Array.isArray(floorsVisited) && floorsVisited.length > 0
+        ? floorsVisited
+        : ['main_market'];
     const codes = list.map((id) => STORE_FLOORS[id]?.code || id);
     const deptWord = list.length === 1 ? 'floor' : 'floors';
     const reachedNote = floorNumber > list.length ? ` · Floor ${floorNumber}` : '';
@@ -130,15 +216,72 @@ export class EndScreen {
   }
 
   /**
+   * Smoothly rolls up primary receipt & reward numbers on gameover reveal.
+   */
+  _animateCounters(state, reward) {
+    this._cancelCounterAnimation();
+    if (typeof requestAnimationFrame !== 'function') return;
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+      return;
+    }
+
+    const timeEl = this.el.querySelector('[data-testid="end-survival-time"]');
+    const killsEl = this.el.querySelector('[data-testid="end-enemies-defeated"]');
+    const creditsEl = this.el.querySelector('[data-testid="end-credits-earned"]');
+    const stampsEl = this.el.querySelector('[data-end-count="stamps"]');
+
+    const targetTime = Math.max(0, Number(state.combatTimeElapsed) || 0);
+    const targetKills = Math.max(0, Math.round(Number(state.kills) || 0));
+    const targetCredits = Math.max(0, Math.round(Number(state.totalCreditsEarned) || 0));
+    const targetStamps = Math.max(0, Math.round(Number(reward?.total) || 0));
+
+    const durationMs = 680;
+    const startAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    const step = (now) => {
+      if (this._lastPhase !== 'gameover') {
+        this._cancelCounterAnimation();
+        return;
+      }
+      const elapsed = Math.max(0, (now || Date.now()) - startAt);
+      const t = Math.min(1, elapsed / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+
+      if (timeEl) timeEl.textContent = formatTime(targetTime * eased);
+      if (killsEl) killsEl.textContent = String(Math.round(targetKills * eased));
+      if (creditsEl) creditsEl.textContent = `${Math.round(targetCredits * eased)} cr`;
+      if (stampsEl) stampsEl.textContent = `+${Math.round(targetStamps * eased)} STAMPS`;
+
+      if (t < 1) {
+        this._rafId = requestAnimationFrame(step);
+      } else {
+        this._rafId = null;
+      }
+    };
+
+    this._rafId = requestAnimationFrame(step);
+  }
+
+  /**
    * Renders the end summary when phase is 'gameover'; detaches otherwise.
    */
   render(state = this.runState.getSnapshot()) {
+    this._lastPhase = state.phase;
     if (state.phase !== 'gameover') {
+      this._cancelCounterAnimation();
+      this._animatedRunKey = null;
       if (this.el.parentNode) {
         this.el.remove();
       }
       return;
     }
+
+    const runKey = `${state.runNumber || 1}:${Math.round(state.combatTimeElapsed || 0)}:${state.kills || 0}`;
+    const shouldAnimate = this._animatedRunKey !== runKey;
+    if (!shouldAnimate && this.el.parentNode) {
+      return;
+    }
+    this._animatedRunKey = runKey;
 
     const floorsLabel = this._formatFloorsVisited(state.floorsVisited, state.floorNumber);
     const killsCount = state.kills ?? 0;
@@ -151,6 +294,7 @@ export class EndScreen {
     const reward = state.lastRunReward || { total: 0, breakdown: {} };
     const b = reward.breakdown || {};
     const walletStamps = state.stamps ?? 0;
+    const rank = computeShiftGrade(state);
 
     const rewardParts = [];
     if (b.timeStamps) rewardParts.push(`Time +${b.timeStamps}`);
@@ -159,140 +303,216 @@ export class EndScreen {
     if (b.floorStamps) rewardParts.push(`Floors +${b.floorStamps}`);
     if (b.shiftBonus) rewardParts.push(`Shift +${b.shiftBonus}`);
     const breakdownText =
-      rewardParts.length > 0 ? rewardParts.join(' · ') : 'Survive 10s+ or clear 5 enemies to earn Stamps';
+      rewardParts.length > 0
+        ? rewardParts.join(' · ')
+        : 'Survive 10s+ or clear 5 enemies to earn Stamps';
 
+    this.el.classList.toggle('is-entering', shouldAnimate);
     this.el.innerHTML = `
-      <section
-        class="end-receipt-paper end-receipt--gameover"
-        aria-label="Run Summary"
-      >
-        <header class="end-receipt-header">
-          <div class="end-store-mark">
-            <img class="end-store-icon" src="/assets/sprites/icon_cart.png" alt="" aria-hidden="true" />
-            <span>PUREGOLD BRANCH #13 · MIDNIGHT MARKDOWN</span>
+      <div class="end-death-flash" aria-hidden="true"></div>
+      <div class="mm-ink-backdrop end-ink-backdrop" aria-hidden="true">
+        <div class="mm-ink-fog"></div>
+        <div class="end-ink-slash end-ink-slash--1"></div>
+        <div class="end-ink-slash end-ink-slash--2"></div>
+        <div class="end-ink-slash end-ink-slash--3"></div>
+        <div class="mm-ink-vignette"></div>
+        <div class="mm-live-scanlines"></div>
+      </div>
+
+      <div class="end-stage">
+        <aside class="end-ink-spine" aria-hidden="true">
+          <div class="mm-spine-inner end-spine-inner">
+            <span class="mm-spine-sub">PUREGOLD #13 · SHIFT TERMINATED</span>
+            <span class="mm-spine-title end-spine-title">CLOCKED OUT</span>
           </div>
-          <span class="end-status-line">ENDLESS SHIFT TERMINATED · CLOCKED OUT</span>
-          <h1
-            class="end-stamp end-stamp--gameover"
-            data-testid="end-screen-title"
+        </aside>
+
+        <div class="end-stage-grid">
+          <div class="end-hero-col">
+            <header class="end-hero-head">
+              <span class="end-kicker">ENDLESS SHIFT TERMINATED · BRANCH #13</span>
+              <div class="end-stamp-slam-wrap">
+                <h1
+                  class="end-stamp end-stamp--gameover"
+                  data-testid="end-screen-title"
+                >
+                  MARKED DOWN — OVERRUN
+                </h1>
+              </div>
+              <p class="end-subtitle">
+                The expired midnight horde overwhelmed the floor. Your thermal shift log has been printed below.
+              </p>
+            </header>
+
+            <div class="end-grade-payout-row">
+              <div class="end-grade-seal end-grade-seal--${rank.grade}" aria-label="Shift Rank ${rank.grade}">
+                <div class="end-grade-ring">
+                  <span class="end-grade-kicker">RANK</span>
+                  <strong class="end-grade-letter">${rank.grade}</strong>
+                </div>
+                <div class="end-grade-meta">
+                  <span class="end-grade-verdict-kicker">${rank.kicker}</span>
+                  <strong class="end-grade-verdict">${rank.title}</strong>
+                </div>
+              </div>
+
+              <section class="end-stamps-box end-stamps-payout" data-testid="end-stamps-reward">
+                <div class="end-stamps-top">
+                  <span class="end-stamps-kicker">SHIFT REWARD EARNED</span>
+                  <strong class="end-stamps-earned">
+                    <img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" />
+                    <span data-end-count="stamps">+${reward.total} STAMPS</span>
+                  </strong>
+                </div>
+                <div class="end-stamps-breakdown">
+                  <span>${breakdownText}</span>
+                  <span class="end-stamps-wallet">Banked: <img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" /> ${walletStamps}</span>
+                </div>
+              </section>
+            </div>
+
+            <nav class="end-strip-menu" aria-label="Post-Run Actions">
+              <button
+                type="button"
+                class="mm-strip end-strip end-strip--primary"
+                style="--strip-idx: 0"
+                data-testid="play-again-btn"
+              >
+                <span class="mm-strip-label">PLAY AGAIN</span>
+                <span class="mm-strip-meta">CLOCK BACK IN [R / ENTER]</span>
+              </button>
+
+              <button
+                type="button"
+                class="mm-strip end-strip"
+                style="--strip-idx: 1"
+                data-action="goto-upgrades"
+                data-testid="end-upgrades-btn"
+              >
+                <span class="mm-strip-label">PERMANENT PERKS</span>
+                <span class="mm-strip-meta">★ ${walletStamps} STAMPS</span>
+              </button>
+
+              <button
+                type="button"
+                class="mm-strip end-strip"
+                style="--strip-idx: 2"
+                data-action="open-run-summary"
+                data-testid="end-summary-dossier-btn"
+              >
+                <span class="mm-strip-label">FULL SHIFT DOSSIER</span>
+                <span class="mm-strip-meta">RECAP &amp; CHARTS</span>
+              </button>
+
+              <button
+                type="button"
+                class="mm-strip end-strip"
+                style="--strip-idx: 3"
+                data-action="goto-handbook"
+                data-testid="end-handbook-btn"
+              >
+                <span class="mm-strip-label">SHIFT LOG &amp; BESTIARY</span>
+                <span class="mm-strip-meta">RECORDS</span>
+              </button>
+            </nav>
+          </div>
+
+          <section
+            class="end-receipt-col end-receipt-paper end-receipt--gameover end-receipt--dramatic"
+            aria-label="Run Summary"
           >
-            MARKED DOWN — OVERRUN
-          </h1>
-          <p class="end-subtitle">
-            The expired midnight horde overwhelmed the floor. Your thermal shift log has been printed below.
-          </p>
-        </header>
+            <header class="end-receipt-header">
+              <div class="end-store-mark">
+                <img class="end-store-icon" src="/assets/sprites/icon_cart.png" alt="" aria-hidden="true" />
+                <span>PUREGOLD BRANCH #13 · THERMAL MANIFEST</span>
+              </div>
+              <span class="end-status-line">REGISTER RECEIPT // SHIFT #${String(state.runNumber || 1).padStart(4, '0')}</span>
+            </header>
 
-        <div class="end-ledger">
-          <div class="end-ledger-row">
-            <span class="end-ledger-label">SURVIVAL TIME ${recBadge('SURVIVAL TIME')}</span>
-            <span class="end-ledger-dots" aria-hidden="true"></span>
-            <strong class="end-ledger-val" data-testid="end-survival-time">${formatTime(state.combatTimeElapsed)}</strong>
-          </div>
-          <div class="end-ledger-row">
-            <span class="end-ledger-label">TIME LOOP REACHED ${recBadge('TIME LOOP')}</span>
-            <span class="end-ledger-dots" aria-hidden="true"></span>
-            <strong class="end-ledger-val" data-testid="end-loop-reached">Loop #${loopReached}</strong>
-          </div>
-          <div class="end-ledger-row">
-            <span class="end-ledger-label">LEVEL REACHED</span>
-            <span class="end-ledger-dots" aria-hidden="true"></span>
-            <strong class="end-ledger-val" data-testid="end-level-reached">Level ${levelReached}</strong>
-          </div>
-          <div class="end-ledger-row">
-            <span class="end-ledger-label">FLOORS VISITED</span>
-            <span class="end-ledger-dots" aria-hidden="true"></span>
-            <strong class="end-ledger-val" data-testid="end-floors-visited">${floorsLabel}</strong>
-          </div>
-          <div class="end-ledger-row">
-            <span class="end-ledger-label">MINI-BOSSES CLEARED ${recBadge('MINI-BOSSES')}</span>
-            <span class="end-ledger-dots" aria-hidden="true"></span>
-            <strong class="end-ledger-val" data-testid="end-boss-kills">${bossKillsCount}</strong>
-          </div>
-          <div class="end-ledger-row">
-            <span class="end-ledger-label">ENEMIES CLEARED ${recBadge('KILLS')}</span>
-            <span class="end-ledger-dots" aria-hidden="true"></span>
-            <strong class="end-ledger-val" data-testid="end-enemies-defeated">${killsCount}</strong>
-          </div>
-          <div class="end-ledger-row">
-            <span class="end-ledger-label">BEST KILL STREAK ${recBadge('KILL STREAK')}</span>
-            <span class="end-ledger-dots" aria-hidden="true"></span>
-            <strong class="end-ledger-val" data-testid="end-best-combo">×${state.bestCombo ?? 0}</strong>
-          </div>
-          <div class="end-ledger-row">
-            <span class="end-ledger-label">CREDITS EARNED</span>
-            <span class="end-ledger-dots" aria-hidden="true"></span>
-            <strong class="end-ledger-val" data-testid="end-credits-earned">${state.totalCreditsEarned} cr</strong>
-          </div>
+            <div class="end-ledger">
+              <div class="end-ledger-row" style="--row-idx: 0">
+                <span class="end-ledger-label">SURVIVAL TIME ${recBadge('SURVIVAL TIME')}</span>
+                <span class="end-ledger-dots" aria-hidden="true"></span>
+                <strong class="end-ledger-val" data-testid="end-survival-time">${formatTime(state.combatTimeElapsed)}</strong>
+              </div>
+              <div class="end-ledger-row" style="--row-idx: 1">
+                <span class="end-ledger-label">TIME LOOP REACHED ${recBadge('TIME LOOP')}</span>
+                <span class="end-ledger-dots" aria-hidden="true"></span>
+                <strong class="end-ledger-val" data-testid="end-loop-reached">Loop #${loopReached}</strong>
+              </div>
+              <div class="end-ledger-row" style="--row-idx: 2">
+                <span class="end-ledger-label">LEVEL REACHED</span>
+                <span class="end-ledger-dots" aria-hidden="true"></span>
+                <strong class="end-ledger-val" data-testid="end-level-reached">Level ${levelReached}</strong>
+              </div>
+              <div class="end-ledger-row" style="--row-idx: 3">
+                <span class="end-ledger-label">FLOORS VISITED</span>
+                <span class="end-ledger-dots" aria-hidden="true"></span>
+                <strong class="end-ledger-val" data-testid="end-floors-visited">${floorsLabel}</strong>
+              </div>
+              <div class="end-ledger-row" style="--row-idx: 4">
+                <span class="end-ledger-label">MINI-BOSSES CLEARED ${recBadge('MINI-BOSSES')}</span>
+                <span class="end-ledger-dots" aria-hidden="true"></span>
+                <strong class="end-ledger-val" data-testid="end-boss-kills">${bossKillsCount}</strong>
+              </div>
+              <div class="end-ledger-row" style="--row-idx: 5">
+                <span class="end-ledger-label">ENEMIES CLEARED ${recBadge('KILLS')}</span>
+                <span class="end-ledger-dots" aria-hidden="true"></span>
+                <strong class="end-ledger-val" data-testid="end-enemies-defeated">${killsCount}</strong>
+              </div>
+              <div class="end-ledger-row" style="--row-idx: 6">
+                <span class="end-ledger-label">BEST KILL STREAK ${recBadge('KILL STREAK')}</span>
+                <span class="end-ledger-dots" aria-hidden="true"></span>
+                <strong class="end-ledger-val" data-testid="end-best-combo">×${state.bestCombo ?? 0}</strong>
+              </div>
+              <div class="end-ledger-row" style="--row-idx: 7">
+                <span class="end-ledger-label">CREDITS EARNED</span>
+                <span class="end-ledger-dots" aria-hidden="true"></span>
+                <strong class="end-ledger-val" data-testid="end-credits-earned">${state.totalCreditsEarned} cr</strong>
+              </div>
+            </div>
+
+            <section class="end-loadout-box" data-testid="end-loadout">
+              <h2 class="end-section-title">FINAL SHIFT LOADOUT &amp; SKILLS (${(state.weapons || []).length}/4 WEAPONS)</h2>
+              <div class="end-loadout-list${(state.weapons || []).length > 2 ? ' is-quad' : ''}">
+                ${this._renderWeaponsList(state.weapons, state.damageMultiplier)}
+              </div>
+              <div class="end-buffs-row">
+                <span class="end-buffs-label">SKILLS:</span>
+                ${this._renderSkillsRow(state.buffs)}
+              </div>
+            </section>
+
+            <footer class="end-receipt-footer">
+              <div class="receipt-barcode-wrap" aria-hidden="true">
+                <div class="receipt-barcode"></div>
+                <span class="receipt-barcode-code">SHIFT #${String(state.runNumber || 1).padStart(4, '0')} · THANK YOU FOR WORKING LATE</span>
+              </div>
+            </footer>
+          </section>
         </div>
-
-        <section class="end-stamps-box" data-testid="end-stamps-reward">
-          <div class="end-stamps-top">
-            <span class="end-stamps-kicker">SHIFT REWARD EARNED</span>
-            <strong class="end-stamps-earned"><img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" /> +${reward.total} STAMPS</strong>
-          </div>
-          <div class="end-stamps-breakdown">
-            <span>${breakdownText}</span>
-            <span class="end-stamps-wallet">Banked: <img class="ui-stamp-icon" src="${HUD_ICONS.stamps}" alt="" aria-hidden="true" /> ${walletStamps}</span>
-          </div>
-        </section>
-
-        <section class="end-loadout-box" data-testid="end-loadout">
-          <h2 class="end-section-title">FINAL SHIFT LOADOUT &amp; SKILLS (${(state.weapons || []).length}/4 WEAPONS)</h2>
-          <div class="end-loadout-list${(state.weapons || []).length > 2 ? ' is-quad' : ''}">
-            ${this._renderWeaponsList(state.weapons, state.damageMultiplier)}
-          </div>
-          <div class="end-buffs-row">
-            <span class="end-buffs-label">SKILLS:</span>
-            ${this._renderSkillsRow(state.buffs)}
-          </div>
-        </section>
-
-        <footer class="end-receipt-footer">
-          <div class="receipt-barcode-wrap" aria-hidden="true">
-            <div class="receipt-barcode"></div>
-            <span class="receipt-barcode-code">SHIFT #${String(state.runNumber || 1).padStart(4, '0')} · THANK YOU FOR WORKING LATE</span>
-          </div>
-          <div class="end-footer-actions">
-            <button
-              type="button"
-              class="tk-btn tk-btn--paper end-handbook-btn"
-              data-action="goto-handbook"
-              data-testid="end-handbook-btn"
-            >
-              Shift Log
-            </button>
-            <button
-              type="button"
-              class="tk-btn tk-btn--yellow end-upgrades-btn"
-              data-action="goto-upgrades"
-              data-testid="end-upgrades-btn"
-            >
-              Upgrades (★ ${walletStamps})
-            </button>
-            <button
-              type="button"
-              class="tk-btn tk-btn--green end-play-again-btn"
-              data-testid="play-again-btn"
-            >
-              Play Again
-            </button>
-          </div>
-        </footer>
-      </section>
+      </div>
     `;
 
     if (!this.el.parentNode) {
       this.root.appendChild(this.el);
     }
+
+    if (shouldAnimate) {
+      this._animateCounters(state, reward);
+    }
   }
 
   /**
-   * Unbinds listeners and removes modal DOM.
+   * Unbinds listeners, cancels pending animations, and removes modal DOM.
    */
   destroy() {
+    this._cancelCounterAnimation();
     this._unsub?.();
     this.el.removeEventListener('click', this._onClick);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this._onKeyDown);
+    }
     this.el.remove();
   }
 }

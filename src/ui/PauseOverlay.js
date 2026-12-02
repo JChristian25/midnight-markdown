@@ -4,7 +4,9 @@ import {
   RARITY_CONFIG,
   SKILLS,
   SKILL_IDS,
+  SKILL_SPRITES,
   WEAPONS,
+  WEAPON_SPRITES,
   formatTime,
   getWeaponDisplayName,
   getWeaponEvolution,
@@ -67,6 +69,8 @@ export class PauseOverlay {
         this.runState.toggleBgm();
       } else if (action === 'toggle-sfx') {
         this.runState.toggleSfx();
+      } else if (action === 'cycle-touch-controls') {
+        this.runState.cycleTouchControlsMode?.();
       }
     };
 
@@ -86,6 +90,13 @@ export class PauseOverlay {
     this._onKeyDown = (event) => {
       if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key !== 'Escape') return;
+      if (
+        typeof document !== 'undefined' &&
+        (document.getElementById('hub-root')?.classList?.contains('is-open') ||
+          document.getElementById('admin-root')?.classList?.contains('is-open'))
+      ) {
+        return;
+      }
 
       const snapshot = this.runState.getSnapshot();
       if (
@@ -127,10 +138,11 @@ export class PauseOverlay {
           : w.rarity === 'rare'
             ? 'ink-badge--foil'
             : 'ink-badge--yellow';
+        const sprite = WEAPON_SPRITES[w.id] || WEAPON_SPRITES.cart;
         const label = isRelic
-          ? `★ ${getWeaponDisplayName(w)} T3 RELIC · ${rarity.label}`
-          : `${getWeaponDisplayName(w)} T${w.tier} · ${rarity.label}`;
-        return `<span class="ink-badge ${badgeCls}">${escapeHtml(label)}</span>`;
+          ? `★ ${getWeaponDisplayName(w)} T3`
+          : `${getWeaponDisplayName(w)} T${w.tier}`;
+        return `<span class="ink-badge pause-equip-chit ${badgeCls}" title="${escapeHtml(rarity.label)}"><img class="pause-chit-sprite" src="${escapeHtml(sprite)}" alt="" /><span>${escapeHtml(label)} · ${escapeHtml(rarity.label)}</span></span>`;
       })
       .join('');
   }
@@ -172,8 +184,12 @@ export class PauseOverlay {
     for (const id of SKILL_IDS) {
       const stacks = buffs?.[id] || 0;
       if (stacks <= 0) continue;
+      const sprite = SKILL_SPRITES[id];
+      const imgHtml = sprite
+        ? `<img class="pause-chit-sprite" src="${escapeHtml(sprite)}" alt="" />`
+        : '';
       chips.push(
-        `<span class="ink-badge ink-badge--green">${escapeHtml(SKILLS[id].name)} ×${stacks}</span>`
+        `<span class="ink-badge pause-equip-chit ink-badge--green">${imgHtml}<span>${escapeHtml(SKILLS[id].name)} ×${stacks}</span></span>`
       );
     }
     if (chips.length === 0) {
@@ -232,6 +248,24 @@ export class PauseOverlay {
     if (sfxSlider && document.activeElement !== sfxSlider) {
       sfxSlider.value = String(sfxPct);
     }
+
+    const touchMode = state.touchControlsMode || 'auto';
+    const touchBtn = this.el.querySelector('[data-action="cycle-touch-controls"]');
+    if (touchBtn) {
+      touchBtn.classList.toggle('is-active', touchMode !== 'off');
+      touchBtn.classList.toggle('is-muted', touchMode === 'off');
+      touchBtn.setAttribute('aria-pressed', String(touchMode === 'on'));
+      touchBtn.textContent = `📱 TOUCH: ${touchMode.toUpperCase()}`;
+    }
+    const touchHint = this.el.querySelector('[data-pause-touch-hint]');
+    if (touchHint) {
+      touchHint.textContent =
+        touchMode === 'on'
+          ? 'Always shown during combat'
+          : touchMode === 'off'
+            ? 'Hidden during combat'
+            : 'Auto enables on touch & mobile screens';
+    }
   }
 
   /**
@@ -271,6 +305,7 @@ export class PauseOverlay {
       weaponsSig,
       threat.toFixed(2),
       clockOutStamps,
+      state.touchControlsMode || 'auto',
     ].join('|');
 
     if (staticSig === this._lastStaticSignature && this.el.parentNode) {
@@ -283,17 +318,31 @@ export class PauseOverlay {
     const sfxOn = !state.sfxMuted;
     const bgmPct = Math.round((state.bgmVolume ?? 0.72) * 100);
     const sfxPct = Math.round((state.sfxVolume ?? 0.85) * 100);
+    const touchMode = state.touchControlsMode || 'auto';
+    const touchHint =
+      touchMode === 'on'
+        ? 'Always shown during combat'
+        : touchMode === 'off'
+          ? 'Hidden during combat'
+          : 'Auto enables on touch & mobile screens';
     const threatClass = getThreatToneClass(threat);
     const quitLabel =
       clockOutStamps > 0
         ? `Clock Out (+${clockOutStamps} ★)`
         : 'Quit to Main Menu';
 
+    const maxHp = Math.max(1, Number(state.maxHp) || 1);
+    const curHp = Math.max(0, Math.min(maxHp, Math.ceil(state.hp || 0)));
+    const hpPct = Math.round((curHp / maxHp) * 100);
+    const threatPct = Math.min(100, Math.max(8, Math.round(((threat - 0.8) / 3.2) * 100)));
+
     this.el.innerHTML = `
-      <section class="pause-panel" aria-label="Pause Menu">
+      <div class="mm-ink-bg pause-ink-bg" aria-hidden="true"></div>
+      <div class="mm-slashes pause-slashes" aria-hidden="true"></div>
+      <section class="pause-panel pause-panel--ink" aria-label="Pause Menu">
         <header class="pause-header">
           <div class="pause-title-group">
-            <span class="register-tag">MANAGER TERMINAL</span>
+            <span class="register-tag">PUREGOLD #13 // ESC</span>
             <h2 class="pause-title">SHIFT PAUSED</h2>
           </div>
           <div class="pause-meta-badges">
@@ -311,14 +360,15 @@ export class PauseOverlay {
           </div>
         </header>
 
-        <div class="pause-stats-strip">
+        <div class="pause-stats-strip pause-vitals-deck">
           <div class="pause-stat-box">
-            <span class="pause-stat-kicker">TIME</span>
+            <span class="pause-stat-kicker">SHIFT CLOCK</span>
             <strong class="pause-stat-val">${formatTime(state.combatTimeElapsed)}</strong>
           </div>
-          <div class="pause-stat-box">
-            <span class="pause-stat-kicker">HP</span>
-            <strong class="pause-stat-val">${Math.ceil(state.hp)} / ${state.maxHp}</strong>
+          <div class="pause-stat-box pause-stat-box--meter">
+            <span class="pause-stat-kicker">VITALS // HP</span>
+            <strong class="pause-stat-val">${curHp} / ${maxHp}</strong>
+            <div class="pause-mini-meter"><i class="pause-mini-fill pause-mini-fill--hp" style="width:${hpPct}%"></i></div>
           </div>
           <div class="pause-stat-box">
             <span class="pause-stat-kicker">LVL / KILLS</span>
@@ -329,8 +379,9 @@ export class PauseOverlay {
             <strong class="pause-stat-val">${state.credits} cr</strong>
           </div>
           <div class="pause-stat-box pause-stat-box--threat ${threatClass}">
-            <span class="pause-stat-kicker">ADAPTIVE THREAT</span>
+            <span class="pause-stat-kicker">THREAT INDEX</span>
             <strong class="pause-stat-val">${threat.toFixed(2)}×</strong>
+            <div class="pause-mini-meter pause-mini-meter--dark"><i class="pause-mini-fill pause-mini-fill--threat" style="width:${threatPct}%"></i></div>
           </div>
         </div>
 
@@ -387,6 +438,19 @@ export class PauseOverlay {
             />
             <span class="pause-volume-pct" data-pause-sfx-pct>${sfxPct}%</span>
           </div>
+
+          <div class="pause-audio-row pause-touch-row">
+            <button
+              type="button"
+              class="pause-audio-toggle ${touchMode === 'off' ? 'is-muted' : 'is-active'}"
+              data-action="cycle-touch-controls"
+              data-testid="pause-touch-toggle"
+              aria-pressed="${String(touchMode === 'on')}"
+            >
+              📱 TOUCH: ${touchMode.toUpperCase()}
+            </button>
+            <span class="pause-touch-hint" data-pause-touch-hint>${touchHint}</span>
+          </div>
         </section>
 
         <section class="pause-loadout-summary">
@@ -411,27 +475,30 @@ export class PauseOverlay {
         <footer class="pause-actions">
           <button
             type="button"
-            class="tk-btn tk-btn--yellow pause-btn-primary"
+            class="mm-strip mm-strip--1 pause-strip-primary"
             data-action="resume"
             data-testid="pause-resume-btn"
           >
-            Resume Shift [ESC]
+            <span class="mm-strip-label">RESUME SHIFT</span>
+            <span class="mm-strip-meta">ESC</span>
           </button>
           <button
             type="button"
-            class="tk-btn tk-btn--paper"
+            class="mm-strip mm-strip--3 pause-strip-btn"
             data-action="restart"
             data-testid="pause-restart-btn"
           >
-            Restart Shift
+            <span class="mm-strip-label">RESTART</span>
+            <span class="mm-strip-meta">1F</span>
           </button>
           <button
             type="button"
-            class="tk-btn tk-btn--green"
+            class="mm-strip mm-strip--4 pause-strip-btn"
             data-action="quit"
             data-testid="pause-quit-btn"
           >
-            ${quitLabel}
+            <span class="mm-strip-label">${escapeHtml(quitLabel)}</span>
+            <span class="mm-strip-meta">EXIT</span>
           </button>
         </footer>
       </section>
