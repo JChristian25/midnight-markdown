@@ -14,6 +14,8 @@ import {
   getWeaponDisplayName,
 } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
+import { canHandleShortcut } from './shared/uiNavigation.js';
+import { escapeHtml } from './shared/uiHelpers.js';
 
 const SHIFT_CYCLE_SEC = 108;
 
@@ -66,6 +68,7 @@ export class HudOverlay {
     this._radarUserToggled = false;
     this._radarCollapsed = this._shouldDefaultCollapseRadar();
     this._radarBox?.classList.toggle('is-collapsed', this._radarCollapsed);
+    this._radarToggleBtn?.setAttribute('aria-expanded', String(!this._radarCollapsed));
     this._lastRadarData = null;
     this._toastTimers = new Set();
     this._timeLoopCount = 0;
@@ -96,25 +99,28 @@ export class HudOverlay {
     this._onPauseClick = () => {
       this.runState.togglePause();
     };
+    this._onWorldAction = (event) => {
+      const route = event.target.closest('[data-floor-route]');
+      if (route) this.runState.chooseFloorRoute(route.dataset.floorRoute);
+      if (event.target.closest('[data-world-action]')) this.runState.useWorldInteraction();
+    };
+    this.el.addEventListener('click', this._onWorldAction);
     this._onRadarToggleClick = () => {
       this._toggleRadar();
     };
     this._onMapKeyDown = (event) => {
-      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) {
-        return;
-      }
-      const tag = event.target?.tagName;
-      if (
-        tag === 'INPUT' ||
-        tag === 'TEXTAREA' ||
-        tag === 'SELECT' ||
-        event.target?.isContentEditable
-      ) {
-        return;
+      if (!canHandleShortcut(event, this.el) || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (this.runState.phase === 'combat' && (event.key === '1' || event.key === '2')) {
+        const choice = [...this.el.querySelectorAll('[data-floor-route]')][Number(event.key) - 1];
+        if (choice) {
+          event.preventDefault();
+          choice.click();
+          return;
+        }
       }
       if (event.key === 'm' || event.key === 'M') {
         const phase = this.runState.getSnapshot().phase;
-        if (phase === 'combat' || phase === 'paused') {
+        if (phase === 'combat') {
           this._toggleRadar();
         }
       }
@@ -133,6 +139,7 @@ export class HudOverlay {
       if (shouldCollapse !== this._radarCollapsed) {
         this._radarCollapsed = shouldCollapse;
         this._radarBox?.classList.toggle('is-collapsed', this._radarCollapsed);
+        this._radarToggleBtn?.setAttribute('aria-expanded', String(!this._radarCollapsed));
         if (!this._radarCollapsed && this._lastRadarData) {
           this._drawMinimap(this._lastRadarData);
         }
@@ -252,7 +259,6 @@ export class HudOverlay {
           <span class="hud-anomaly-slash hud-anomaly-slash--1"></span>
           <span class="hud-anomaly-slash hud-anomaly-slash--2"></span>
         </div>
-        <div class="hud-anomaly-scan" aria-hidden="true"></div>
         <div class="hud-anomaly-cluster">
           <div class="hud-anomaly-spine" aria-hidden="true">
             <span data-hud-anomaly-spine-text>ANOMALY</span>
@@ -267,15 +273,15 @@ export class HudOverlay {
 
       <div class="hud-topbar" data-hud-topbar>
         <div class="hud-group hud-group--left">
-          <div class="hud-namebadge" data-hud-badge>
+          <div class="hud-namebadge" data-hud-badge role="group" aria-label="Shift status">
             <div class="hud-namebadge-top" data-hud-floor-header>
               <span class="hud-floor-badge" data-testid="hud-floor-badge">1F • MAIN MARKET</span>
-              <span class="hud-threat-badge" data-testid="hud-threat" title="Adaptive Difficulty Multiplier (Time + In-Run Build + Permanent Perks)">THREAT 1.00×</span>
               <span class="hud-shift-clock" data-testid="hud-combat-time" title="Survive until 06:00 AM">12:00 AM</span>
             </div>
             <div class="hud-shift-goal-row" data-hud-goal-row>
-              <span class="hud-shift-goal-label" data-hud-goal-label>SHIFT GOAL: 06:00 AM</span>
-              <span class="hud-shift-elapsed" data-hud-elapsed>00:00</span>
+              <span class="hud-shift-goal-label" data-hud-goal-label>GOAL 06:00 AM</span>
+              <span class="hud-threat-badge" data-testid="hud-threat" title="Adaptive Difficulty Multiplier (Time + In-Run Build + Permanent Perks)">THREAT 1.00×</span>
+              <span class="hud-shift-elapsed" data-hud-elapsed title="Elapsed shift time">00:00</span>
             </div>
 
             <div class="hud-hp-body">
@@ -294,6 +300,18 @@ export class HudOverlay {
                   <div class="hud-xp-fill" data-hud-xp-fill></div>
                 </div>
                 <span class="hud-xp-readout" data-testid="hud-xp">0/45</span>
+              </div>
+            </div>
+          </div>
+          <div class="hud-combo-meter" data-testid="hud-combo-meter" hidden>
+            <img class="hud-combo-icon" src="${HUD_ICONS.combo}" alt="" aria-hidden="true" />
+            <div class="hud-combo-info">
+              <div class="hud-combo-top">
+                <strong class="hud-combo-count" data-hud-combo-count>×0</strong>
+                <span class="hud-combo-tier" data-hud-combo-tier>STREAK</span>
+              </div>
+              <div class="hud-combo-track">
+                <div class="hud-combo-bar" data-hud-combo-bar></div>
               </div>
             </div>
           </div>
@@ -317,6 +335,20 @@ export class HudOverlay {
             <img class="hud-portal-icon" src="/assets/sprites/portal_stairs.png" alt="" aria-hidden="true" />
             <span class="hud-portal-text" data-hud-portal-text>ESCALATOR OPEN</span>
           </div>
+
+          <section class="hud-objective" data-hud-objective aria-label="Shift objective" hidden>
+            <div class="hud-objective-heading">
+              <strong data-hud-objective-title></strong>
+              <span data-hud-objective-state></span>
+            </div>
+            <p data-hud-objective-detail></p>
+            <span class="hud-objective-reward" data-hud-objective-reward hidden></span>
+            <div class="hud-objective-progress" data-hud-objective-progress hidden>
+              <progress value="0" max="1" aria-label="Work order progress"></progress>
+              <span data-hud-objective-count></span>
+              <span data-hud-objective-time></span>
+            </div>
+          </section>
         </div>
 
         <div class="hud-group hud-group--right">
@@ -379,7 +411,7 @@ export class HudOverlay {
                 title="Pause Shift [ESC]"
               >
                 <span class="hud-pause-bars" aria-hidden="true">||</span>
-                <span class="hud-sfx-label">ESC</span>
+                <span class="hud-sfx-label">Pause</span>
               </button>
             </div>
           </div>
@@ -388,20 +420,8 @@ export class HudOverlay {
         </div>
       </div>
 
+      <div class="hud-world-actions" data-hud-world-actions hidden></div>
       <div class="hud-toast-stack" data-hud-toasts aria-live="polite"></div>
-
-      <div class="hud-combo-meter" data-testid="hud-combo-meter" hidden>
-        <img class="hud-combo-icon" src="${HUD_ICONS.combo}" alt="" aria-hidden="true" />
-        <div class="hud-combo-info">
-          <div class="hud-combo-top">
-            <strong class="hud-combo-count" data-hud-combo-count>×0</strong>
-            <span class="hud-combo-tier" data-hud-combo-tier>STREAK</span>
-          </div>
-          <div class="hud-combo-track">
-            <div class="hud-combo-bar" data-hud-combo-bar></div>
-          </div>
-        </div>
-      </div>
 
       <button
         type="button"
@@ -430,8 +450,9 @@ export class HudOverlay {
               data-action="toggle-map"
               data-testid="hud-map-toggle"
               title="Toggle Store Radar Map [M]"
+              aria-expanded="false"
             >
-              [M]
+              Map
             </button>
           </div>
         </header>
@@ -543,6 +564,16 @@ export class HudOverlay {
     this._dashLabelEl = this.el.querySelector('[data-hud-dash-label]');
     this._radarBox = this.el.querySelector('[data-testid="hud-minimap"]');
     this._radarFloorEl = this.el.querySelector('[data-hud-radar-floor]');
+    this._worldActions = this.el.querySelector('[data-hud-world-actions]');
+    this._objective = this.el.querySelector('[data-hud-objective]');
+    this._objectiveTitle = this.el.querySelector('[data-hud-objective-title]');
+    this._objectiveState = this.el.querySelector('[data-hud-objective-state]');
+    this._objectiveDetail = this.el.querySelector('[data-hud-objective-detail]');
+    this._objectiveReward = this.el.querySelector('[data-hud-objective-reward]');
+    this._objectiveProgress = this.el.querySelector('[data-hud-objective-progress]');
+    this._objectiveMeter = this._objectiveProgress.querySelector('progress');
+    this._objectiveCount = this.el.querySelector('[data-hud-objective-count]');
+    this._objectiveTime = this.el.querySelector('[data-hud-objective-time]');
     this._radarToggleBtn = this.el.querySelector('[data-testid="hud-map-toggle"]');
     this._radarCanvas = this.el.querySelector('[data-hud-radar-canvas]');
     this._radarCtx = this._radarCanvas ? this._radarCanvas.getContext('2d') : null;
@@ -758,10 +789,88 @@ export class HudOverlay {
     }
   }
 
+  _syncWorldActions(state) {
+    const root = this._worldActions;
+    if (!root) return;
+    const choices = state.floorRoute?.choices;
+    const interaction = state.worldInteraction;
+    root.hidden = state.phase !== 'combat' || (!interaction && !choices?.length);
+    if (root.hidden) return;
+    const signature = JSON.stringify([choices, interaction?.label, interaction?.actionLabel, interaction?.ready]);
+    if (signature === this._worldActionSignature) return;
+    this._worldActionSignature = signature;
+    const selected = document.activeElement?.dataset.floorRoute;
+    const interactionFocused = document.activeElement?.hasAttribute('data-world-action');
+    root.innerHTML = choices?.length > 0
+      ? `<section aria-label="Choose a floor"><strong>Choose an escalator</strong>
+        <div class="hud-floor-routes">${choices.map(({ floorId, title, description }, idx) =>
+          `<button type="button" data-floor-route="${escapeHtml(floorId)}"><strong>${escapeHtml(title)}</strong>
+            <span>${escapeHtml(description)}</span><kbd class="keyboard-hint">${idx + 1}</kbd>
+          </button>`).join('')}</div></section>`
+      : `<div class="hud-world-interaction"><span>${escapeHtml(interaction.label)}</span>
+          <button type="button" data-world-action ${interaction.ready ? '' : 'disabled'}>
+            ${escapeHtml(interaction.actionLabel)}
+          </button></div>`;
+    if (selected) {
+      [...root.querySelectorAll('[data-floor-route]')].find((button) =>
+        button.dataset.floorRoute === selected)?.focus({ preventScroll: true });
+    } else if (interactionFocused) {
+      root.querySelector('[data-world-action]:not(:disabled)')?.focus({ preventScroll: true });
+    }
+  }
+
+  _syncObjective(state) {
+    const order = state.workOrder;
+    const openingObjective = state.floorId === 'main_market' && state.floorNumber === 1 &&
+      !state.checkoutRewardClaimed && !state.activeBoss && !state.activePortal;
+    this._objective.hidden = state.phase !== 'combat' ||
+      Boolean(state.floorRoute?.choices?.length) || (!order && !openingObjective);
+    if (this._objective.hidden) return;
+
+    const status = order?.status || 'optional';
+    const statusLabels = {
+      optional: 'Optional',
+      available: 'Accept at board',
+      active: 'In progress',
+      complete: 'Complete',
+      failed: 'Incomplete',
+    };
+    const title = order?.title || 'Checkout breaker';
+    const detail = order
+      ? (status === 'complete' || status === 'failed' ? '' : order.description)
+      : 'Freeze the mannequin in Checkout light, then power the escalators to earn a draft.';
+    const reward = !order || status === 'failed' ? ''
+      : status === 'available' ? `${order.rewardLabel} · ${order.remainingSec}s limit`
+      : order.rewardLabel;
+    const active = status === 'active';
+    const signature = JSON.stringify([title, status, detail, reward]);
+    if (signature !== this._objectiveSignature) {
+      this._objectiveSignature = signature;
+      this._objective.dataset.status = status;
+      this._objectiveTitle.textContent = title;
+      this._objectiveState.textContent = statusLabels[status];
+      this._objectiveDetail.textContent = detail;
+      this._objectiveDetail.hidden = !detail;
+      this._objectiveReward.textContent = reward;
+      this._objectiveReward.hidden = !reward;
+      this._objectiveProgress.hidden = !active;
+    }
+
+    if (active) {
+      const seconds = Math.ceil(order.remainingSec);
+      this._objectiveMeter.max = order.target;
+      this._objectiveMeter.value = order.progress;
+      this._objectiveCount.textContent = `${order.progress}/${order.target}`;
+      this._objectiveTime.textContent = `${seconds}s left`;
+      this._objectiveProgress.classList.toggle('is-urgent', seconds <= 10);
+    }
+  }
+
   /**
    * Syncs HUD visibility, audio toggles, intro skip button, and metrics to RunState.
    */
   render(state = this.runState.getSnapshot()) {
+    this._syncWorldActions(state);
     const isIntro =
       state.phase === 'intro' ||
       (state.phase === 'paused' && state.pausedFromPhase === 'intro');
@@ -825,8 +934,8 @@ export class HudOverlay {
     if (this._goalLabelEl) {
       this._goalLabelEl.textContent =
         this._timeLoopCount > 0
-          ? `TIME LOOP #${this._timeLoopCount + 1} // NO EXIT`
-          : 'SHIFT GOAL: 06:00 AM';
+          ? `LOOP #${this._timeLoopCount + 1} · NO EXIT`
+          : 'GOAL 06:00 AM';
       this._goalLabelEl.classList.toggle('is-looped', this._timeLoopCount > 0);
     }
     if (this._elapsedEl) {
@@ -876,6 +985,7 @@ export class HudOverlay {
     this._spinBtn.classList.toggle('is-ready', canManualSpin);
 
     this._renderCenterAlerts(state);
+    this._syncObjective(state);
     this._renderLoadout(state.weapons, state.damageMultiplier);
     this._renderBuffs(state.buffs);
 
@@ -919,7 +1029,7 @@ export class HudOverlay {
     }
     if (this._dashLabelEl) {
       this._dashLabelEl.textContent = ready
-        ? 'FLASH DASH [SPACE]'
+        ? 'DASH READY'
         : `DASH ${(cdMs / 1000).toFixed(1)}s`;
     }
   }
@@ -1089,6 +1199,7 @@ export class HudOverlay {
     this._radarUserToggled = true;
     this._radarCollapsed = !this._radarCollapsed;
     this._radarBox?.classList.toggle('is-collapsed', this._radarCollapsed);
+    this._radarToggleBtn?.setAttribute('aria-expanded', String(!this._radarCollapsed));
     if (!this._radarCollapsed && this._lastRadarData) {
       this._drawMinimap(this._lastRadarData);
     }
@@ -1323,6 +1434,7 @@ export class HudOverlay {
     this._skipIntroBtn.removeEventListener('click', this._onSkipIntroClick);
     this._pauseBtn.removeEventListener('click', this._onPauseClick);
     this._radarToggleBtn?.removeEventListener('click', this._onRadarToggleClick);
+    this.el.removeEventListener('click', this._onWorldAction);
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this._onMapKeyDown);
       window.removeEventListener('resize', this._onWindowResize);

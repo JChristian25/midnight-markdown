@@ -9,6 +9,8 @@ import {
   RARITY_CONFIG,
   SKILLS,
   STARTING_CREDITS,
+  STARTER_SIDEGRADES,
+  SHIFT_MODIFIERS,
   WEAPONS,
   WEAPON_EVOLUTIONS,
   WEAPON_IDS,
@@ -19,6 +21,7 @@ import {
   getWeaponDamage,
 } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
+import { canHandleShortcut } from './shared/uiNavigation.js';
 
 const MENU_ITEMS = [
   'start',
@@ -139,6 +142,9 @@ export class TitleScreen {
       this._selectedWeaponId = WEAPON_IDS[0];
     }
     this._focusedMenuIdx = 0;
+    this._sidegrade = '';
+    this._shiftSeed = '';
+    this._shiftModifiers = new Set();
     this._mixerOpen = false;
     this._isLaunching = false;
     this._launchTimerId = null;
@@ -289,6 +295,12 @@ export class TitleScreen {
         return;
       }
 
+      if (action === 'toggle-motion' || action === 'toggle-flash') {
+        const field = action === 'toggle-motion' ? 'reduceMotion' : 'reduceFlash';
+        this.runState.setAccessibility({ [field]: !this.runState.getSnapshot()[field] });
+        return;
+      }
+
       if (action === 'cycle-touch-controls') {
         this.runState.cycleTouchControlsMode?.();
         return;
@@ -331,6 +343,19 @@ export class TitleScreen {
     };
 
     this._onInput = (event) => {
+      if (event.target.name === 'shift-seed') {
+        this._shiftSeed = event.target.value;
+        return;
+      }
+      if (event.target.name === 'starter-sidegrade') {
+        this._sidegrade = event.target.value;
+        return;
+      }
+      if (event.target.name === 'shift-modifier') {
+        if (event.target.checked) this._shiftModifiers.add(event.target.value);
+        else this._shiftModifiers.delete(event.target.value);
+        return;
+      }
       const slider = event.target.closest('[data-menu-volume]');
       if (!slider) return;
       const target = slider.dataset.menuVolume;
@@ -343,33 +368,14 @@ export class TitleScreen {
     };
 
     this._onKeyDown = (event) => {
-      if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (typeof document !== 'undefined') {
-        const tag = event.target?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) {
-          return;
-        }
-        if (
-          document.getElementById('hub-root')?.classList?.contains('is-open') ||
-          document.getElementById('admin-root')?.classList?.contains('is-open')
-        ) {
-          return;
-        }
-      }
+      if (!canHandleShortcut(event, this.el) || event.metaKey || event.ctrlKey || event.altKey) return;
       const snap = this.runState.getSnapshot();
       if (snap.phase !== 'title' || this._isLaunching) return;
 
       if (!this._audioPromptResolved) {
-        if (event.key === 'Enter' || event.key === ' ') {
+        if (event.key === 'Escape') {
           event.preventDefault();
-          this._audioPromptResolved = true;
-          this.runState.enableAudioFromPrompt();
-          this.render(this.runState.getSnapshot());
-        } else if (event.key === 'Escape') {
-          event.preventDefault();
-          this._audioPromptResolved = true;
-          this.runState.muteAudioFromPrompt();
-          this.render(this.runState.getSnapshot());
+          this.el.querySelector('[data-action="prompt-mute-audio"]')?.click();
         }
         return;
       }
@@ -394,7 +400,7 @@ export class TitleScreen {
         event.preventDefault();
         this._focusedMenuIdx = (this._focusedMenuIdx + 1) % MENU_ITEMS.length;
         this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
-        this._syncMenuFocus();
+        this._syncMenuFocus(true);
         return;
       }
 
@@ -403,7 +409,7 @@ export class TitleScreen {
         this._focusedMenuIdx =
           (this._focusedMenuIdx - 1 + MENU_ITEMS.length) % MENU_ITEMS.length;
         this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
-        this._syncMenuFocus();
+        this._syncMenuFocus(true);
         return;
       }
 
@@ -416,41 +422,6 @@ export class TitleScreen {
       if (event.key === 'ArrowLeft' || event.key === 'a' || event.key === 'A') {
         event.preventDefault();
         this._cycleSelectedWeapon(-1);
-        return;
-      }
-
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        const selectedKey = MENU_ITEMS[this._focusedMenuIdx] || 'start';
-        if (selectedKey === 'start') {
-          this._launchShiftWithTransition(this._selectedWeaponId);
-        } else if (selectedKey === 'loadout_cycle') {
-          this._cycleSelectedWeapon(1);
-        } else if (selectedKey === 'upgrades') {
-          this.view = 'upgrades';
-          this._mixerOpen = false;
-          this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
-          this.render(snap);
-        } else if (selectedKey === 'locker') {
-          this.view = 'loadout';
-          this._mixerOpen = false;
-          this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
-          this.render(snap);
-        } else if (selectedKey === 'handbook') {
-          this.view = 'handbook';
-          this._mixerOpen = false;
-          this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
-          this.render(snap);
-        } else if (selectedKey === 'manual') {
-          this.view = 'manual';
-          this._mixerOpen = false;
-          this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
-          this.render(snap);
-        } else if (selectedKey === 'audio') {
-          this._mixerOpen = !this._mixerOpen;
-          this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
-          this.render(snap);
-        }
         return;
       }
 
@@ -521,11 +492,12 @@ export class TitleScreen {
     }
   }
 
-  _syncMenuFocus() {
+  _syncMenuFocus(moveFocus = false) {
     const buttons = this.el.querySelectorAll('[data-menu-idx]');
     for (const btn of buttons) {
       const isFocused = Number(btn.dataset.menuIdx) === this._focusedMenuIdx;
       btn.classList.toggle('is-focused', isFocused);
+      if (moveFocus && isFocused) btn.focus({ preventScroll: true });
     }
   }
 
@@ -562,7 +534,11 @@ export class TitleScreen {
       this._launchTimerId = null;
       this._isLaunching = false;
       this.el.classList.remove('is-launching');
-      this.runState.startRun(weaponId);
+      this.runState.startRun(weaponId, {
+        seed: this._shiftSeed.trim() || undefined,
+        sidegrade: this._sidegrade || undefined,
+        modifiers: [...this._shiftModifiers],
+      });
     }, 440);
   }
 
@@ -640,7 +616,6 @@ export class TitleScreen {
     const weaponDef = WEAPONS[this._selectedWeaponId] || WEAPONS.cart;
     const tier1 = weaponDef.tiers[1];
     const tier2 = weaponDef.tiers[2];
-    const common = RARITY_CONFIG.common;
     const rawDamage = getWeaponDamage({ id: weaponDef.id, tier: 1, rarity: 'common' });
     const boostedDamage = Math.round(rawDamage * (permMods?.damageMult || 1));
     const cooldownSec = (
@@ -659,6 +634,7 @@ export class TitleScreen {
           data-select-weapon="${id}"
           title="${def.tiers[1].name}"
           aria-label="Equip ${def.tiers[1].name}"
+          aria-pressed="${active}"
         ></button>
       `;
     }).join('');
@@ -673,7 +649,7 @@ export class TitleScreen {
     const recordText =
       lifetime.runsCompleted > 0
         ? `BEST ${formatTime(lifetime.bestTimeSec)} · ${lifetime.runsCompleted} SHIFTS · ${stampIconHtml} ${stamps}`
-        : `PUREGOLD BRANCH #13 · NIGHT SHIFT 12:00 AM → 06:00 AM · ${stampIconHtml} ${stamps}`;
+        : `PUREGOLD BRANCH #13 · ${stampIconHtml} ${stamps}`;
 
     const touchMode = state.touchControlsMode || 'auto';
     const touchClass = touchMode === 'off' ? ' is-off' : ' is-on';
@@ -702,6 +678,8 @@ export class TitleScreen {
               data-testid="menu-touch-toggle"
               aria-pressed="${String(touchMode === 'on')}"
             >📱 TOUCH UI: ${touchMode.toUpperCase()}</button>
+            <button type="button" class="mm-ink-mini-btn" data-action="toggle-motion" aria-pressed="${Boolean(state.reduceMotion)}">Reduce motion</button>
+            <button type="button" class="mm-ink-mini-btn" data-action="toggle-flash" aria-pressed="${Boolean(state.reduceFlash)}">Reduce flashes</button>
           </div>
           <div class="mm-mixer-row">
             <span class="mm-mixer-label">MUSIC</span>
@@ -748,43 +726,31 @@ export class TitleScreen {
       </div>
 
       <section class="mm-ink-stage" aria-label="Midnight Markdown Main Menu">
-        <!-- Left Focal Emblem: Haunting Supermarket Weapon Relic & Stalker Eyes -->
-        <div class="mm-ink-left" data-testid="menu-loadout-preview">
-          <div class="mm-relic-frame">
-            <div class="mm-relic-halo" aria-hidden="true"></div>
-            <div class="mm-relic-eyes" aria-hidden="true">
-              <span class="mm-relic-eye mm-relic-eye--left"></span>
-              <span class="mm-relic-eye mm-relic-eye--right"></span>
-            </div>
-            <div class="mm-relic-barcode" aria-hidden="true"></div>
-            <img class="mm-relic-sprite" src="${spriteSrc}" alt="${tier1.name}" />
-          </div>
-
-          <div class="mm-relic-plate">
-            <div class="mm-relic-head">
-              <span class="mm-relic-kicker">EQUIPPED STARTER // $0.00</span>
-              <div class="mm-relic-pips" role="group" aria-label="Starter weapon selector">
-                ${weaponPips}
+        <div class="mm-ink-left">
+          <header class="mm-title-brief">
+            <h1>Midnight <span>Markdown</span></h1>
+            <p><strong>Cut the lights. Run for the escalator.</strong> Reroute the supermarket’s power and pick your next floor.</p>
+          </header>
+          <div class="mm-starter-preview" data-testid="menu-loadout-preview">
+            <img class="mm-starter-art" src="${spriteSrc}" alt="" />
+            <div class="mm-starter-info">
+              <div class="mm-relic-head">
+                <span class="mm-relic-kicker">Equipped starter</span>
+                <div class="mm-relic-pips" role="group" aria-label="Starter weapon selector">
+                  ${weaponPips}
+                </div>
               </div>
+              <h2 class="mm-relic-name">${tier1.name.toUpperCase()}</h2>
+              <div class="mm-relic-stats">
+                <strong>${boostedDamage} damage</strong> · Every ${cooldownSec}s
+              </div>
+              <p class="mm-relic-desc">${tier1.summary}</p>
+              <div class="mm-relic-evolve">Tier 2 → ${tier2.name}</div>
             </div>
-            <h2 class="mm-relic-name">${tier1.name.toUpperCase()}</h2>
-            <div class="mm-relic-stats">
-              ${common.label.toUpperCase()} ${common.multiplier.toFixed(1)}× · <strong>${boostedDamage} DMG</strong> · ${cooldownSec}s
-            </div>
-            <p class="mm-relic-desc">${tier1.summary}</p>
-            <div class="mm-relic-evolve">T2 → ${tier2.name}</div>
           </div>
         </div>
 
-        <!-- Center-Left Angled Black Ink Spine + Right-Fanning Stacked Torn Strips -->
         <div class="mm-ink-cluster">
-          <div class="mm-ink-spine" aria-label="Midnight Markdown">
-            <div class="mm-spine-inner">
-              <span class="mm-spine-sub">PUREGOLD #13 · 12:00 AM</span>
-              <h1 class="mm-spine-title">MIDNIGHT MARKDOWN</h1>
-            </div>
-          </div>
-
           <nav class="mm-ink-strips" aria-label="Primary Menu">
             <button
               type="button"
@@ -792,9 +758,9 @@ export class TitleScreen {
               data-menu-idx="0"
               data-action="start-shift"
               data-testid="menu-play-btn"
+              data-initial-focus
             >
               <span class="mm-strip-label">START SHIFT</span>
-              <span class="mm-strip-meta">CLOCK IN</span>
             </button>
 
             <button
@@ -828,7 +794,6 @@ export class TitleScreen {
               data-testid="menu-open-locker"
             >
               <span class="mm-strip-label">STARTER LOCKER</span>
-              <span class="mm-strip-meta">ALL 5</span>
             </button>
 
             <button
@@ -850,7 +815,6 @@ export class TitleScreen {
               data-testid="menu-manual-btn"
             >
               <span class="mm-strip-label">FIELD MANUAL</span>
-              <span class="mm-strip-meta">INTEL</span>
             </button>
 
             <button
@@ -861,7 +825,7 @@ export class TitleScreen {
               data-testid="menu-mixer-toggle"
             >
               <span class="mm-strip-label">AUDIO &amp; OPTIONS</span>
-              <span class="mm-strip-meta">♫ ${bgmOn ? 'ON' : 'OFF'} · SFX ${sfxOn ? 'ON' : 'OFF'}</span>
+              <span class="mm-strip-meta">MUSIC ${bgmOn ? 'ON' : 'OFF'} · SFX ${sfxOn ? 'ON' : 'OFF'}</span>
             </button>
 
             ${audioDrawer}
@@ -1428,7 +1392,7 @@ export class TitleScreen {
 
           <div class="loadout-title-group">
             <span class="ink-badge ink-badge--red">STARTER LOCKER</span>
-            <h1 class="loadout-heading">PICK STARTER WEAPON ($0.00 FREE)</h1>
+            <h1 class="loadout-heading">Choose a starter</h1>
           </div>
 
           <div class="loadout-audio-group">
@@ -1455,6 +1419,25 @@ export class TitleScreen {
           </div>
         </header>
 
+        <div class="shift-options">
+          <label class="shift-sidegrade">Starter equipment
+            <select name="starter-sidegrade">
+              <option value="">Standard issue</option>
+              ${Object.entries(STARTER_SIDEGRADES).map(([id, item]) =>
+                `<option value="${id}" ${this._sidegrade === id ? 'selected' : ''}>${escapeHtml(item.name)} · ${escapeHtml(item.description)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="shift-sidegrade">Shift seed
+            <input name="shift-seed" type="text" maxlength="80" value="${escapeHtml(this._shiftSeed)}" placeholder="Random seed">
+          </label>
+          <fieldset class="shift-modifiers">
+            <legend>Shift modifiers</legend>
+            ${Object.entries(SHIFT_MODIFIERS).map(([id, item]) => `
+              <label><input name="shift-modifier" type="checkbox" value="${id}" ${this._shiftModifiers.has(id) ? 'checked' : ''}>
+                <span><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.description)}</small></span>
+              </label>`).join('')}
+          </fieldset>
+        </div>
         <div class="starter-grid starter-grid--five">
           ${cardsHtml}
         </div>
@@ -1500,18 +1483,11 @@ export class TitleScreen {
 
   _renderAudioGateModal() {
     return `
-      <div class="audio-gate-backdrop" data-testid="audio-prompt-modal" role="dialog" aria-modal="true" aria-label="Enable Store Audio">
+      <div class="audio-gate-backdrop" data-testid="audio-prompt-modal" role="dialog" aria-modal="true" aria-labelledby="title-audio-heading">
         <div class="audio-gate-card audio-gate-card--night">
-          <div class="audio-gate-top">
-            <span class="register-tag">PA SYSTEM READY</span>
-            <span class="ink-badge ink-badge--red">PUREGOLD #13 RADIO</span>
-          </div>
-          <div class="audio-gate-icon-row">
-            <span class="audio-gate-note" aria-hidden="true">♫</span>
-            <h2 class="audio-gate-title">ENABLE STORE AUDIO &amp; SFX?</h2>
-          </div>
+          <h2 class="audio-gate-title" id="title-audio-heading">Sound for your shift</h2>
           <p class="audio-gate-copy">
-            Activate the late-night supermarket intercom, blackout sound effects, and liminal soundtrack.
+            Adjust music and sound effects anytime in Audio &amp; Options.
           </p>
           <div class="audio-gate-actions">
             <button
@@ -1519,8 +1495,9 @@ export class TitleScreen {
               class="tk-btn tk-btn--yellow audio-gate-enable-btn"
               data-action="prompt-enable-audio"
               data-testid="prompt-enable-audio"
+              data-initial-focus
             >
-              ♫ Enable Music &amp; Audio [ENTER]
+              Enable all audio
             </button>
             <button
               type="button"
@@ -1528,7 +1505,7 @@ export class TitleScreen {
               data-action="prompt-mute-audio"
               data-testid="prompt-mute-audio"
             >
-              Play Muted [ESC]
+              Continue without music
             </button>
           </div>
         </div>
@@ -1581,6 +1558,8 @@ export class TitleScreen {
       Boolean(state.bgmMuted),
       Boolean(state.sfxMuted),
       state.touchControlsMode || 'auto',
+      state.reduceMotion,
+      state.reduceFlash,
       state.stamps,
       upgradesKey,
       state.lifetimeStats?.runsCompleted || 0,

@@ -1,3 +1,4 @@
+import { canHandleShortcut } from '../shared/uiNavigation.js';
 import './hub.css';
 import { HUD_ICONS, WEAPONS } from '../../config/catalog.js';
 import { DATA_STATES } from '../../data/contracts.js';
@@ -96,7 +97,7 @@ export class PlayerHubShell {
     };
 
     this._onKeyDown = (event) => {
-      if (!this._isOpen) return;
+      if (!this._isOpen || !canHandleShortcut(event, this.el)) return;
       if (event.key === 'Escape') {
         if (this.el.querySelector('[data-testid="confirm-modal"]')) {
           return;
@@ -188,6 +189,7 @@ export class PlayerHubShell {
             type="button"
             class="hub-top-btn hub-top-btn--close"
             data-hub-action="close"
+            data-initial-focus
             data-testid="hub-close-btn"
           >← MAIN MENU [ESC]</button>
         </div>

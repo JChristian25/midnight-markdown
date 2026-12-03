@@ -1,3 +1,4 @@
+import { canHandleShortcut } from '../shared/uiNavigation.js';
 import './admin.css';
 import { DATA_STATES } from '../../data/contracts.js';
 import { escapeHtml, openConfirmModal, pushToast } from '../shared/uiHelpers.js';
@@ -116,7 +117,9 @@ export class AdminTerminalShell {
     };
 
     this._onKeyDown = (event) => {
-      if (!this._isOpen) return;
+      if (!this._isOpen || !canHandleShortcut(event, this.el)) return;
+
+      if (this.el.querySelector('[data-testid="confirm-modal"]')) return;
 
       if (event.altKey && !event.ctrlKey && !event.metaKey) {
         const byShortcut = ADMIN_MODULES.find((m) => m.shortcut === event.key);
@@ -129,10 +132,6 @@ export class AdminTerminalShell {
       }
 
       if (event.key !== 'Escape') return;
-
-      if (this.el.querySelector('[data-testid="confirm-modal"]')) {
-        return;
-      }
 
       if (this._closeActiveScreenDrawer()) {
         event.preventDefault();
@@ -224,6 +223,7 @@ export class AdminTerminalShell {
             class="adm-rail-close"
             data-adm-action="close-drawer"
             aria-label="Close Navigation Drawer"
+            data-initial-focus
           >×</button>
         </div>
 
@@ -287,6 +287,7 @@ export class AdminTerminalShell {
               class="adm-top-btn adm-top-btn--close"
               data-adm-action="close"
               data-testid="adm-exit-btn"
+              data-initial-focus
             >× EXIT TERMINAL</button>
           </div>
         </header>
@@ -306,7 +307,15 @@ export class AdminTerminalShell {
   _setDrawerOpen(nextOpen) {
     this._drawerOpen = Boolean(nextOpen);
     this.el.classList.toggle('is-drawer-open', this._drawerOpen);
-    this.el.querySelector('.adm-rail')?.classList.toggle('is-drawer-open', this._drawerOpen);
+    const rail = this.el.querySelector('.adm-rail');
+    rail?.classList.toggle('is-drawer-open', this._drawerOpen);
+    if (this._drawerOpen) {
+      rail?.setAttribute('role', 'dialog');
+      rail?.setAttribute('aria-modal', 'true');
+    } else {
+      rail?.removeAttribute('role');
+      rail?.removeAttribute('aria-modal');
+    }
     if (this._drawerToggleBtn) {
       this._drawerToggleBtn.setAttribute('aria-expanded', this._drawerOpen ? 'true' : 'false');
     }

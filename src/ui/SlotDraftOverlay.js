@@ -1,5 +1,6 @@
 import { DRAFT_CONFIG } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
+import { canHandleShortcut } from './shared/uiNavigation.js';
 
 const BADGE_SIGILS = {
   SPEED: '⚡',
@@ -27,6 +28,13 @@ function getSourceMeta(source) {
       kicker: 'JACKPOT',
       pillClass: 'slot-source-pill--jackpot',
       terminalClass: 'is-jackpot',
+    };
+  }
+  if (source === 'checkout_reward') {
+    return {
+      kicker: 'CHECKOUT REWARD',
+      pillClass: 'slot-source-pill--manual',
+      terminalClass: 'is-manual',
     };
   }
   if (source === 'manual_spin') {
@@ -98,7 +106,7 @@ export class SlotDraftOverlay {
     this.el.addEventListener('click', this._onClick);
 
     this._onKeyDown = (event) => {
-      if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!canHandleShortcut(event, this.el) || event.metaKey || event.ctrlKey || event.altKey) return;
       const snapshot = this.runState.getSnapshot();
       if (snapshot.phase !== 'draft' || !snapshot.draft) return;
 
@@ -134,7 +142,7 @@ export class SlotDraftOverlay {
     if (choice.icon) {
       return `
         <div class="slot-reel-thumb">
-          <img src="${escapeHtml(choice.icon)}" alt="${escapeHtml(choice.title)}" />
+          <img src="${escapeHtml(choice.icon)}" alt="" />
         </div>
       `;
     }
@@ -159,11 +167,12 @@ export class SlotDraftOverlay {
         class="slot-reel-card ${variantClass}${jackpotClass}"
         style="--reel-delay: ${delayMs}ms"
         data-choice-index="${idx}"
+        ${idx === 0 ? 'data-initial-focus' : ''}
         data-choice-id="${escapeHtml(choice.id)}"
         data-testid="draft-choice-${idx}"
       >
         <div class="slot-reel-top">
-          <span class="slot-key-chip">[${hotkey}]</span>
+          <span class="slot-key-chip keyboard-hint" aria-hidden="true">${hotkey}</span>
           <span class="ink-badge ${badgeClass}">${escapeHtml(choice.badge)}</span>
         </div>
 
@@ -175,21 +184,8 @@ export class SlotDraftOverlay {
           </div>
         </div>
 
-        <p class="slot-reel-desc">${escapeHtml(choice.description)}</p>
-        ${
-          choice.synergyHint
-            ? `<div class="slot-synergy-hint">${escapeHtml(choice.synergyHint)}</div>`
-            : ''
-        }
-
-        <div class="slot-reel-bottom">
-          <span class="slot-delta-pill">${escapeHtml(choice.deltaText)}</span>
-          ${
-            choice.preserveNote
-              ? `<span class="slot-preserve-note">${escapeHtml(choice.preserveNote)}</span>`
-              : ''
-          }
-        </div>
+        <span class="slot-delta-pill">${escapeHtml(choice.deltaText || choice.description)}</span>
+        ${choice.synergyHint ? `<div class="slot-synergy-hint">${escapeHtml(choice.synergyHint)}</div>` : ''}
       </button>
     `;
   }
@@ -239,25 +235,32 @@ export class SlotDraftOverlay {
     const rerollCost = draft.rerollCost ?? DRAFT_CONFIG.rerollCost;
     const canReroll = state.credits >= rerollCost;
     const sourceMeta = getSourceMeta(draft.source);
-    const pendingBadge =
-      state.pendingDraftsCount > 0
-        ? `<span class="slot-queued-pill">+${state.pendingDraftsCount} QUEUED</span>`
-        : '';
+    const queued = Math.max(0, Number(state.pendingDraftsCount) || 0);
+    const rerollText = canReroll ? `Reroll · ${rerollCost} cr` : `Reroll needs ${rerollCost} cr`;
 
     const reelSignature = `${draft.id}:${draft.rerollCount}:${draft.source}`;
     if (reelSignature === this._lastRenderSignature && this.el.parentNode) {
       // Update dynamic credits and reroll state without restarting the 280ms reel animation.
       const creditsNode = this.el.querySelector('[data-testid="draft-credits"]');
+      const queueNode = this.el.querySelector('.slot-queued-pill');
+      if (queueNode) {
+        queueNode.hidden = !queued;
+        queueNode.textContent = queued ? `${queued} queued` : '';
+      }
       const rerollBtn = this.el.querySelector('[data-testid="draft-reroll-btn"]');
       if (creditsNode) creditsNode.textContent = `Credits: ${state.credits} cr`;
       if (rerollBtn) {
         rerollBtn.disabled = !canReroll;
-        rerollBtn.textContent = canReroll
-          ? `Reroll (${rerollCost} cr) [R]`
-          : `Need ${rerollCost} cr [R]`;
+        rerollBtn.textContent = rerollText;
+        if (!canReroll && document.activeElement === rerollBtn) {
+          this.el.querySelector('[data-initial-focus]')?.focus();
+        }
       }
       return;
     }
+    const activeControl = this.el.contains(document.activeElement) ? document.activeElement : null;
+    const sameDraft = this._activeDraftId === draft.id;
+    this._activeDraftId = draft.id;
     this._lastRenderSignature = reelSignature;
 
     const reelsHtml = draft.choices
@@ -267,7 +270,9 @@ export class SlotDraftOverlay {
     this.el.innerHTML = `
       <section
         class="slot-terminal ${sourceMeta.terminalClass}"
-        aria-label="Checkout Roulette Slot Draft"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Checkout Roulette"
         data-testid="slot-terminal"
       >
         <header class="slot-header">
@@ -276,7 +281,7 @@ export class SlotDraftOverlay {
             <span class="slot-source-pill ${sourceMeta.pillClass}" data-testid="draft-source-badge">
               ${sourceMeta.kicker}
             </span>
-            ${pendingBadge}
+            <span class="slot-queued-pill" role="status" ${queued ? '' : 'hidden'}>${queued ? `${queued} queued` : ''}</span>
           </div>
 
           <div class="slot-header-right">
@@ -289,8 +294,9 @@ export class SlotDraftOverlay {
             ${reelsHtml}
           </div>
 
-          <footer class="slot-footer">
-            <span class="slot-hotkey-hint">Press 1 / 2 / 3 to Claim • R to Reroll</span>
+        </div>
+        <footer class="slot-footer">
+            <span class="slot-hotkey-hint keyboard-hint">1–3 to claim · R to reroll</span>
             <button
               type="button"
               class="tk-btn tk-btn--yellow slot-reroll-btn"
@@ -298,15 +304,20 @@ export class SlotDraftOverlay {
               data-testid="draft-reroll-btn"
               ${canReroll ? '' : 'disabled'}
             >
-              ${canReroll ? `Reroll (${rerollCost} cr) [R]` : `Need ${rerollCost} cr [R]`}
+              ${rerollText}
             </button>
-          </footer>
-        </div>
+        </footer>
       </section>
     `;
 
     if (!this.el.parentNode) {
       this.root.appendChild(this.el);
+    }
+    if (activeControl) {
+      const matchingControl = sameDraft && this.el.querySelector(
+        `[data-testid="${activeControl.dataset.testid || ''}"]:not(:disabled)`
+      );
+      (matchingControl || this.el.querySelector('[data-initial-focus]'))?.focus({ preventScroll: true });
     }
     this._scheduleReelLocks(draft.choices.length);
   }

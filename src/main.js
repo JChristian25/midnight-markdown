@@ -10,6 +10,7 @@ import { PauseOverlay } from './ui/PauseOverlay.js';
 import { SlotDraftOverlay } from './ui/SlotDraftOverlay.js';
 import { TitleScreen } from './ui/TitleScreen.js';
 import { TouchControls } from './ui/TouchControls.js';
+import { canHandleShortcut, mountGamepadNavigation, mountUiNavigation } from './ui/shared/uiNavigation.js';
 
 const gameContainer = document.getElementById('game-container');
 const hudRoot = document.getElementById('hud-root');
@@ -17,6 +18,28 @@ const overlayRoot = document.getElementById('overlay-root');
 const debugSidebarRoot = document.getElementById('debug-sidebar-root');
 const hubRoot = document.getElementById('hub-root');
 const adminRoot = document.getElementById('admin-root');
+const gameShell = document.getElementById('game-shell');
+
+// Keep the menus in the game shell, aligned with Phaser's visible canvas.
+function syncShellBounds() {
+  const canvas = gameContainer?.querySelector('canvas');
+  const frame = gameShell?.getBoundingClientRect();
+  const content = canvas?.getBoundingClientRect() || frame;
+  if (!frame || !content) return;
+  const frameLeft = frame.left + gameShell.clientLeft;
+  const frameTop = frame.top + gameShell.clientTop;
+  const left = Math.max(frameLeft, content.left);
+  const top = Math.max(frameTop, content.top);
+  const right = Math.min(frameLeft + gameShell.clientWidth, content.right);
+  const bottom = Math.min(frameTop + gameShell.clientHeight, content.bottom);
+  for (const root of [hubRoot, adminRoot]) {
+    if (!root) continue;
+    Object.assign(root.style, {
+      left: `${left - frameLeft}px`, top: `${top - frameTop}px`,
+      width: `${Math.max(0, right - left)}px`, height: `${Math.max(0, bottom - top)}px`,
+    });
+  }
+}
 
 const bus = new EventBus();
 const runState = new RunState(bus);
@@ -31,11 +54,25 @@ const gameHandle = createGame({
 
 const scheduleScaleRefresh = () => {
   gameHandle.game?.scale?.refresh?.();
+  requestAnimationFrame(syncShellBounds);
 };
 if (typeof ResizeObserver === 'function' && gameContainer) {
   const ro = new ResizeObserver(scheduleScaleRefresh);
   ro.observe(gameContainer);
 }
+if (typeof ResizeObserver === 'function') {
+  const frameObserver = new ResizeObserver(syncShellBounds);
+  if (gameShell) frameObserver.observe(gameShell);
+  const observeCanvas = () => {
+    const canvas = gameContainer?.querySelector('canvas');
+    if (canvas) frameObserver.observe(canvas);
+    syncShellBounds();
+  };
+  new MutationObserver(observeCanvas).observe(gameContainer, { childList: true });
+  observeCanvas();
+}
+window.addEventListener('resize', syncShellBounds);
+document.addEventListener('fullscreenchange', scheduleScaleRefresh);
 if (typeof window !== 'undefined' && window.visualViewport) {
   window.visualViewport.addEventListener('resize', scheduleScaleRefresh);
 }
@@ -68,11 +105,14 @@ const openFullscreenShells = new Set();
 
 function syncCanvasSleepState() {
   const shouldSleep = openFullscreenShells.size > 0;
+  const scene = gameHandle.getScene();
+  scene?.input?.keyboard?.resetKeys?.();
+  scene?.setVirtualInput?.({ moveX: 0, moveY: 0 });
+  scene?.setGamepadAim?.(0, 0);
   if (shouldSleep) {
+    syncShellBounds();
     gameHandle.game?.loop?.sleep?.();
-    if (gameContainer) gameContainer.style.visibility = 'hidden';
   } else {
-    if (gameContainer) gameContainer.style.visibility = '';
     gameHandle.game?.loop?.wake?.(true);
   }
 }
@@ -148,7 +188,7 @@ bus.on('ui:open_admin', async (payload) => {
 // Global hotkey Ctrl+Shift+A / Alt+Shift+A opens Store #13 Management Terminal
 if (typeof window !== 'undefined') {
   window.addEventListener('keydown', (event) => {
-    if (event.repeat) return;
+    if (!canHandleShortcut(event) || event.target?.closest?.('[data-testid="confirm-modal"], [data-testid="audio-prompt-modal"]')) return;
     if ((event.ctrlKey || event.altKey) && event.shiftKey && event.key.toLowerCase() === 'a') {
       event.preventDefault();
       if (adminTerminalShell?._isOpen) {
@@ -172,19 +212,6 @@ if (typeof window !== 'undefined') {
   }
 }
 
-function focusGameCanvas() {
-  if (document.activeElement instanceof HTMLElement) {
-    document.activeElement.blur();
-  }
-  const canvas = gameContainer?.querySelector('canvas');
-  if (canvas) {
-    if (!canvas.hasAttribute('tabindex')) {
-      canvas.setAttribute('tabindex', '0');
-    }
-    canvas.focus({ preventScroll: true });
-  }
-}
-
 // Unlock Web Audio (BGM + SFX) cleanly on first user interaction anywhere in the app
 const handleFirstGestureAudioUnlock = () => {
   gameHandle.getScene()?.unlockAudio?.();
@@ -192,20 +219,17 @@ const handleFirstGestureAudioUnlock = () => {
 window.addEventListener('pointerdown', handleFirstGestureAudioUnlock, { passive: true, once: true });
 window.addEventListener('keydown', handleFirstGestureAudioUnlock, { passive: true, once: true });
 
-// Return keyboard focus to the Phaser canvas when combat begins or resumes after intro/draft/pause
-bus.on(EVENTS.START_NEW_RUN, () => {
-  openFullscreenShells.clear();
-  syncCanvasSleepState();
-  focusGameCanvas();
+const navigation = mountUiNavigation({
+  runState, bus, gameContainer, hudRoot, overlayRoot,
+  debugRoot: debugSidebarRoot, hubRoot, adminRoot,
 });
-bus.on(EVENTS.INTRO_COMPLETED, focusGameCanvas);
-bus.on(EVENTS.START_WAVE, focusGameCanvas);
-bus.on(EVENTS.DRAFT_RESOLVED, focusGameCanvas);
-bus.on(EVENTS.RUN_RESUMED, (payload) => {
-  if (payload?.toPhase === 'combat' || payload?.toPhase === 'intro') {
-    focusGameCanvas();
-  }
-});
+mountGamepadNavigation({ navigation, runState, bus, getScene: () => gameHandle.getScene() });
+function syncAccessibility(state) {
+  document.documentElement.classList.toggle('reduce-motion', Boolean(state.reduceMotion));
+  document.documentElement.classList.toggle('reduce-flash', Boolean(state.reduceFlash));
+}
+bus.on(EVENTS.STATE_CHANGED, syncAccessibility);
+syncAccessibility(runState.getSnapshot());
 
 // Expose runtime handles for inspection and debugging
 window.__MIDNIGHT_MARKDOWN__ = {

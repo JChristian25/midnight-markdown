@@ -10,6 +10,8 @@ import {
   getWeaponDisplayName,
 } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
+import { canHandleShortcut } from './shared/uiNavigation.js';
+import { escapeHtml } from './shared/uiHelpers.js';
 
 /**
  * Derives a shift performance rank & verdict from end-of-run combat telemetry.
@@ -82,6 +84,28 @@ export class EndScreen {
       const btn = event.target.closest('[data-testid="play-again-btn"]');
       if (btn) {
         this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
+        this.runState.restartRun();
+        return;
+      }
+      if (event.target.closest('[data-action="retry-seed"]')) {
+        this.runState.restartRun({ sameSeed: true });
+        return;
+      }
+      if (event.target.closest('[data-action="copy-seed"]')) {
+        const seed = this.runState.getSnapshot().runSeed;
+        if (seed != null && navigator.clipboard?.writeText) {
+          navigator.clipboard.writeText(String(seed)).then(() => {
+            const status = this.el.querySelector('[data-copy-status]');
+            if (status) status.textContent = 'Seed copied';
+          }).catch(() => {
+            const field = this.el.querySelector('[data-shift-seed]');
+            field?.focus();
+            field?.select();
+          });
+        }
+        return;
+      }
+      if (event.target.closest('[data-action="return-title"]')) {
         this.runState.resetToTitle();
         return;
       }
@@ -108,19 +132,14 @@ export class EndScreen {
     this.el.addEventListener('click', this._onClick);
 
     this._onKeyDown = (event) => {
-      if (this._lastPhase !== 'gameover' || event.repeat) return;
-      if (typeof document !== 'undefined') {
-        const hubOpen = document.querySelector('#hub-root')?.classList?.contains('is-open');
-        const adminOpen = document.querySelector('#admin-root')?.classList?.contains('is-open');
-        if (hubOpen || adminOpen) return;
-        const tag = document.activeElement?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      }
-      const key = event.key?.toLowerCase?.();
-      if (key === 'enter' || key === 'r') {
+      if (this._lastPhase !== 'gameover' || !canHandleShortcut(event, this.el)
+        || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key?.toLowerCase() === 'r') {
         event.preventDefault();
-        this.bus?.emit(EVENTS.UI_SFX, { kind: 'click' });
-        this.runState.resetToTitle();
+        this.el.querySelector('[data-testid="play-again-btn"]')?.click();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        this.el.querySelector('[data-action="return-title"]')?.click();
       }
     };
     if (typeof window !== 'undefined') {
@@ -295,6 +314,17 @@ export class EndScreen {
     const b = reward.breakdown || {};
     const walletStamps = state.stamps ?? 0;
     const rank = computeShiftGrade(state);
+    const relic = state.weapons?.find((weapon) => weapon.tier >= 3);
+    const highlight = relic
+      ? `Forged ${getWeaponDisplayName(relic)}`
+      : (state.bestCombo >= 5 ? `Best streak ×${state.bestCombo}` : `Reached ${state.floorName || 'Main Market'}`);
+    const lastWorkOrder = state.lastWorkOrder;
+    const workOrderResult = lastWorkOrder && ({
+      complete: `Complete · ${lastWorkOrder.rewardLabel}`,
+      expired: `Time ran out · ${lastWorkOrder.progress}/${lastWorkOrder.target}`,
+      left_behind: `Unfinished · ${lastWorkOrder.progress}/${lastWorkOrder.target}`,
+    })[lastWorkOrder.outcome];
+    const seed = state.runSeed == null ? '' : String(state.runSeed);
 
     const rewardParts = [];
     if (b.timeStamps) rewardParts.push(`Time +${b.timeStamps}`);
@@ -307,7 +337,8 @@ export class EndScreen {
         ? rewardParts.join(' · ')
         : 'Survive 10s+ or clear 5 enemies to earn Stamps';
 
-    this.el.classList.toggle('is-entering', shouldAnimate);
+    const allowMotion = !state.reduceMotion && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    this.el.classList.toggle('is-entering', shouldAnimate && allowMotion);
     this.el.innerHTML = `
       <div class="end-death-flash" aria-hidden="true"></div>
       <div class="mm-ink-backdrop end-ink-backdrop" aria-hidden="true">
@@ -340,7 +371,8 @@ export class EndScreen {
                 </h1>
               </div>
               <p class="end-subtitle">
-                The expired midnight horde overwhelmed the floor. Your thermal shift log has been printed below.
+                ${state.fatalDamageSource ? `Downed by ${escapeHtml(state.fatalDamageSource)}` : 'Shift ended'}
+                · ${escapeHtml(state.floorName || 'Main Market')}
               </p>
             </header>
 
@@ -371,16 +403,22 @@ export class EndScreen {
               </section>
             </div>
 
+            <p class="end-run-highlight">${escapeHtml(highlight)}</p>
             <nav class="end-strip-menu" aria-label="Post-Run Actions">
               <button
                 type="button"
                 class="mm-strip end-strip end-strip--primary"
                 style="--strip-idx: 0"
                 data-testid="play-again-btn"
+                data-initial-focus
               >
-                <span class="mm-strip-label">PLAY AGAIN</span>
-                <span class="mm-strip-meta">CLOCK BACK IN [R / ENTER]</span>
+                <span class="mm-strip-label">Start new shift</span>
+                <kbd class="mm-strip-meta keyboard-hint">R</kbd>
               </button>
+
+              ${seed ? `<button class="mm-strip end-strip" type="button" data-action="retry-seed">
+                <span class="mm-strip-label">Replay same seed</span>
+              </button>` : ''}
 
               <button
                 type="button"
@@ -400,8 +438,7 @@ export class EndScreen {
                 data-action="open-run-summary"
                 data-testid="end-summary-dossier-btn"
               >
-                <span class="mm-strip-label">FULL SHIFT DOSSIER</span>
-                <span class="mm-strip-meta">RECAP &amp; CHARTS</span>
+                <span class="mm-strip-label">SHIFT SUMMARY</span>
               </button>
 
               <button
@@ -412,7 +449,9 @@ export class EndScreen {
                 data-testid="end-handbook-btn"
               >
                 <span class="mm-strip-label">SHIFT LOG &amp; BESTIARY</span>
-                <span class="mm-strip-meta">RECORDS</span>
+              </button>
+              <button class="mm-strip end-strip" type="button" data-action="return-title">
+                <span class="mm-strip-label">Main Menu</span>
               </button>
             </nav>
           </div>
@@ -470,7 +509,19 @@ export class EndScreen {
                 <span class="end-ledger-dots" aria-hidden="true"></span>
                 <strong class="end-ledger-val" data-testid="end-credits-earned">${state.totalCreditsEarned} cr</strong>
               </div>
+              ${typeof state.workOrdersCompleted === 'number' && state.floorNumber > 1
+                ? `<div class="end-ledger-row" style="--row-idx: 8">
+                    <span class="end-ledger-label">WORK ORDERS COMPLETED</span>
+                    <span class="end-ledger-dots" aria-hidden="true"></span>
+                    <strong class="end-ledger-val">${state.workOrdersCompleted}</strong>
+                  </div>`
+                : ''}
             </div>
+
+            ${workOrderResult ? `<section class="end-work-order" aria-label="Last work order">
+              <h2 class="end-section-title">${escapeHtml(lastWorkOrder.title)}</h2>
+              <p>${escapeHtml(workOrderResult)}</p>
+            </section>` : ''}
 
             <section class="end-loadout-box" data-testid="end-loadout">
               <h2 class="end-section-title">FINAL SHIFT LOADOUT &amp; SKILLS (${(state.weapons || []).length}/4 WEAPONS)</h2>
@@ -483,6 +534,11 @@ export class EndScreen {
               </div>
             </section>
 
+            ${seed ? `<div class="end-seed">
+              <label>Shift seed <input data-shift-seed value="${escapeHtml(seed)}" readonly></label>
+              <button type="button" data-action="copy-seed">Copy seed</button>
+              <span role="status" data-copy-status></span>
+            </div>` : ''}
             <footer class="end-receipt-footer">
               <div class="receipt-barcode-wrap" aria-hidden="true">
                 <div class="receipt-barcode"></div>
@@ -498,7 +554,7 @@ export class EndScreen {
       this.root.appendChild(this.el);
     }
 
-    if (shouldAnimate) {
+    if (shouldAnimate && allowMotion) {
       this._animateCounters(state, reward);
     }
   }

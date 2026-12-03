@@ -12,6 +12,7 @@ import {
   getWeaponEvolution,
 } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
+import { canHandleShortcut } from './shared/uiNavigation.js';
 
 function escapeHtml(text) {
   return String(text ?? '')
@@ -69,6 +70,9 @@ export class PauseOverlay {
         this.runState.toggleBgm();
       } else if (action === 'toggle-sfx') {
         this.runState.toggleSfx();
+      } else if (action === 'toggle-motion' || action === 'toggle-flash') {
+        const field = action === 'toggle-motion' ? 'reduceMotion' : 'reduceFlash';
+        this.runState.setAccessibility({ [field]: !this.runState.getSnapshot()[field] });
       } else if (action === 'cycle-touch-controls') {
         this.runState.cycleTouchControlsMode?.();
       }
@@ -88,15 +92,8 @@ export class PauseOverlay {
     };
 
     this._onKeyDown = (event) => {
-      if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!canHandleShortcut(event, this.el) || event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key !== 'Escape') return;
-      if (
-        typeof document !== 'undefined' &&
-        (document.getElementById('hub-root')?.classList?.contains('is-open') ||
-          document.getElementById('admin-root')?.classList?.contains('is-open'))
-      ) {
-        return;
-      }
 
       const snapshot = this.runState.getSnapshot();
       if (
@@ -295,6 +292,8 @@ export class PauseOverlay {
     const staticSig = [
       state.runNumber,
       state.pausedFromPhase,
+      state.reduceMotion,
+      state.reduceFlash,
       Math.floor(state.combatTimeElapsed || 0),
       Math.ceil(state.hp || 0),
       state.maxHp,
@@ -339,7 +338,7 @@ export class PauseOverlay {
     this.el.innerHTML = `
       <div class="mm-ink-bg pause-ink-bg" aria-hidden="true"></div>
       <div class="mm-slashes pause-slashes" aria-hidden="true"></div>
-      <section class="pause-panel pause-panel--ink" aria-label="Pause Menu">
+      <section class="pause-panel pause-panel--ink" role="dialog" aria-modal="true" aria-label="Pause Menu">
         <header class="pause-header">
           <div class="pause-title-group">
             <span class="register-tag">PUREGOLD #13 // ESC</span>
@@ -439,6 +438,11 @@ export class PauseOverlay {
             <span class="pause-volume-pct" data-pause-sfx-pct>${sfxPct}%</span>
           </div>
 
+          <div class="pause-accessibility" aria-label="Visual accessibility">
+            <button type="button" class="pause-audio-toggle" data-action="toggle-motion" aria-pressed="${Boolean(state.reduceMotion)}">Reduce motion</button>
+            <button type="button" class="pause-audio-toggle" data-action="toggle-flash" aria-pressed="${Boolean(state.reduceFlash)}">Reduce flashes</button>
+          </div>
+
           <div class="pause-audio-row pause-touch-row">
             <button
               type="button"
@@ -478,6 +482,7 @@ export class PauseOverlay {
             class="mm-strip mm-strip--1 pause-strip-primary"
             data-action="resume"
             data-testid="pause-resume-btn"
+            data-initial-focus
           >
             <span class="mm-strip-label">RESUME SHIFT</span>
             <span class="mm-strip-meta">ESC</span>
@@ -489,7 +494,6 @@ export class PauseOverlay {
             data-testid="pause-restart-btn"
           >
             <span class="mm-strip-label">RESTART</span>
-            <span class="mm-strip-meta">1F</span>
           </button>
           <button
             type="button"
@@ -498,7 +502,6 @@ export class PauseOverlay {
             data-testid="pause-quit-btn"
           >
             <span class="mm-strip-label">${escapeHtml(quitLabel)}</span>
-            <span class="mm-strip-meta">EXIT</span>
           </button>
         </footer>
       </section>
