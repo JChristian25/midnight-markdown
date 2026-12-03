@@ -2,6 +2,57 @@ import { CHUNK_CONFIG, STORE_FLOORS } from '../config/catalog.js';
 
 export { CHUNK_CONFIG };
 
+// Each plan owns its register geometry and the space reserved for its approach.
+const CHECKOUT_PLANS = [
+  { id: 'front_register', turns: 0, register: [11, 9, 2, 2], breakerX: 418, lightX: 465, stalkerX: 550, exits: [405, 220] },
+  { id: 'returns_corner', turns: 1, register: [10, 10, 2, 2], breakerX: 438, lightX: 483, stalkerX: 567, exits: [452, 248] },
+  { id: 'express_bank', turns: 2, register: [12, 9, 2, 3], breakerX: 398, lightX: 452, stalkerX: 541, exits: [475, 180] },
+];
+
+const CHECKOUT_DESTINATIONS = [
+  { floorId: 'cold_storage', sign: 'B1 COLD STORAGE', reward: '+20 HP ON ARRIVAL', color: 0x7dd3fc },
+  { floorId: 'stockroom', sign: '2F RECEIVING', reward: 'GUARDED SUPPLY CHEST', color: 0xfbbf24 },
+];
+
+function buildCheckout(seed) {
+  const plan = CHECKOUT_PLANS[hashString(`checkout:${seed ?? 1}`) % CHECKOUT_PLANS.length];
+  const { chunkPx, tileSize } = CHUNK_CONFIG;
+  const point = (x, y) => {
+    for (let i = 0; i < plan.turns; i += 1) [x, y] = [chunkPx - y, x];
+    return { x, y };
+  };
+  const bounds = (left, top, right, bottom) => {
+    const a = point(left, top);
+    const b = point(right, bottom);
+    return {
+      left: Math.min(a.x, b.x), top: Math.min(a.y, b.y),
+      right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y),
+    };
+  };
+  const [col, row, width, height] = plan.register;
+  const rack = bounds(col * tileSize, row * tileSize, (col + width) * tileSize, (row + height) * tileSize);
+  return {
+    id: plan.id,
+    lane: bounds(380, 280, 600, 488),
+    approaches: bounds(340, 280, 640, 488),
+    // Crossing this one edge from the plaza starts the optional encounter.
+    entryAxis: plan.turns === 1 ? 'y' : 'x',
+    entryDirection: plan.turns === 2 ? -1 : 1,
+    mannequin: point(plan.stalkerX, 310),
+    breaker: point(plan.breakerX, 313),
+    light: { ...point(plan.lightX, 317), radius: 65 },
+    junction: point(580, 313),
+    escalators: CHECKOUT_DESTINATIONS.map((destination, i) => ({
+      ...destination, ...point(580, plan.exits[i]),
+    })),
+    shelf: {
+      col: rack.left / tileSize, row: rack.top / tileSize,
+      wCols: (rack.right - rack.left) / tileSize, hRows: (rack.bottom - rack.top) / tileSize,
+      fixture: 'shelf_register_booth',
+    },
+  };
+}
+
 export const OBSTACLE_FIXTURES = {
   shelf_dry: { id: 'shelf_dry', department: 'DRY GOODS', color: '#d97706' },
   shelf_snacks: { id: 'shelf_snacks', department: 'SNACKS', color: '#ef4444' },
@@ -307,6 +358,13 @@ function hashString(str) {
   return h >>> 0;
 }
 
+/** Preserves first-floor and numeric-seed layouts while mixing named seeds for later floors. */
+export function deriveFloorSeed(runSeed, floorNumber) {
+  if (floorNumber <= 1) return runSeed ?? 1;
+  const base = typeof runSeed === 'string' ? hashString(runSeed) : (runSeed ?? 1);
+  return (base + (floorNumber - 1) * 131071) >>> 0 || 1;
+}
+
 function createChunkRng(seed, floorId, cx, cy) {
   let state = hashString(`${seed ?? 1}:${floorId || 'main_market'}:${cx}:${cy}`) || 1;
   return function rng() {
@@ -453,6 +511,7 @@ export function generateChunk(seed, floorId = 'main_market', cx = 0, cy = 0) {
   const grid = createEmptyChunkGrid(tilesPerChunk);
   const profile = FLOOR_DEPARTMENT_PROFILES[safeFloorId] || FLOOR_DEPARTMENT_PROFILES.main_market;
   const isOriginChunk = cx === 0 && cy === 0;
+  const checkout = isOriginChunk && safeFloorId === 'main_market' ? buildCheckout(seed) : null;
 
   const zoneType = selectZoneType(safeFloorId, cx, cy, rng, profile);
   const blueprint = ZONE_BLUEPRINTS[zoneType] || ZONE_BLUEPRINTS.grocery_aisles;
@@ -478,6 +537,10 @@ export function generateChunk(seed, floorId = 'main_market', cx = 0, cy = 0) {
       hRows: b.hRows,
       fixture: b.fixture,
     }));
+    const shelf = checkout?.shelf;
+    if (shelf && (shelf.col >= 9) === (quad.ox >= 9) && (shelf.row >= 9) === (quad.oy >= 9)) {
+      worldBlocks = [shelf];
+    }
 
     if (
       isOriginChunk &&
@@ -550,6 +613,7 @@ export function generateChunk(seed, floorId = 'main_market', cx = 0, cy = 0) {
     grid,
     obstacles,
     floorAccents,
+    ...(checkout ? { checkout } : {}),
   };
 }
 
@@ -700,9 +764,10 @@ function getChunkFromMap(chunksMap, cx, cy) {
  * @param {number} targetX
  * @param {number} targetY
  * @param {number} [clearanceRadius=22]
- * @returns {{ x: number, y: number }}
+ * @param {{requireLoadedFloor?: boolean, accept?: (x: number, y: number) => boolean}} [options]
+ * @returns {{ x: number, y: number } | null} Null when no point meets the supplied constraints.
  */
-export function findNearestOpenPoint(chunksMap, targetX, targetY, clearanceRadius = 22) {
+export function findNearestOpenPoint(chunksMap, targetX, targetY, clearanceRadius = 22, options) {
   const tx = Number(targetX) || 0;
   const ty = Number(targetY) || 0;
   const obstacles = [];
@@ -718,6 +783,15 @@ export function findNearestOpenPoint(chunksMap, targetX, targetY, clearanceRadiu
   }
 
   const isFree = (px, py) => {
+    if (options?.requireLoadedFloor) {
+      const { cx, cy } = worldToChunk(px, py);
+      const chunk = getChunkFromMap(chunksMap, cx, cy);
+      const col = Math.floor((px - cx * CHUNK_CONFIG.chunkPx) / CHUNK_CONFIG.tileSize);
+      const row = Math.floor((py - cy * CHUNK_CONFIG.chunkPx) / CHUNK_CONFIG.tileSize);
+      // Chunk generation connects every floor tile through open boundary boulevards.
+      if (chunk?.grid?.[row]?.[col] !== 'floor') return false;
+    }
+    if (options?.accept && !options.accept(px, py)) return false;
     for (const obs of obstacles) {
       const cx = Math.max(obs.x, Math.min(px, obs.x + obs.width));
       const cy = Math.max(obs.y, Math.min(py, obs.y + obs.height));
@@ -747,6 +821,7 @@ export function findNearestOpenPoint(chunksMap, targetX, targetY, clearanceRadiu
     }
   }
 
+  if (options) return null;
   const fallbackChunk = getChunkFromMap(chunksMap, baseCx, baseCy);
   if (fallbackChunk) {
     return {

@@ -11,11 +11,14 @@ import {
   SKILL_IDS,
   STARTING_CREDITS,
   STORE_FLOORS,
+  WEAPON_EVOLUTIONS,
+  WEAPON_IDS,
   getNextMilestoneSec,
   getWeaponDamage,
 } from '../src/config/catalog.js';
 import { EVENTS, EventBus } from '../src/state/events.js';
 import { RunState } from '../src/state/runState.js';
+import { createRunRandom, normalizeRunSeed } from '../src/state/runRandom.js';
 
 /**
  * Helper to create a RunState paired with an EventBus and recorded event log.
@@ -73,6 +76,106 @@ function pickSpecificChoice(state, predicate, source = 'level_up') {
 }
 
 describe('RunState continuous survival & Slot Draft state machine', () => {
+  it.each(WEAPON_IDS)('offers a guaranteed next Relic step for the %s starter', (weaponId) => {
+    const { bus, state } = createHarness();
+    startCombatRun(bus, state, weaponId);
+    const recipe = WEAPON_EVOLUTIONS[weaponId];
+
+    expect(state.claimCheckoutReward()).toBe(true);
+    let draft = state.getSnapshot().draft;
+    expect(draft.source).toBe('checkout_reward');
+    expect(draft.choices).toHaveLength(DRAFT_CONFIG.choicesCount);
+    expect(draft.choices[0]).toMatchObject({ type: 'skill', skillId: recipe.requiredSkillId });
+    expect(draft.choices[1]).toMatchObject({ type: 'skill', skillId: 'thick_apron' });
+    expect(draft.choices[2]).toMatchObject({ type: 'unlock_weapon' });
+    expect(state.rerollDraft().draft.choices[0].skillId).toBe(recipe.requiredSkillId);
+    state.pickDraftChoice(0);
+
+    state.collectPickup({ xp: DRAFT_CONFIG.baseXpToLevel });
+    draft = state.getSnapshot().draft;
+    expect(draft.choices[0]).toMatchObject({ type: 'tier_upgrade', weaponId });
+    state.pickDraftChoice(0);
+
+    draft = state.openDraft({ source: 'boss_jackpot' });
+    expect(draft.choices[0]).toMatchObject({ type: 'evolution', weaponId });
+    state.pickDraftChoice(0);
+    expect(state.getSnapshot().weapons[0].tier).toBe(3);
+    expect(state.claimCheckoutReward()).toBe(false);
+  });
+
+  it('claims the Checkout reward once and queues it behind an active level-up', () => {
+    const { bus, state } = createHarness();
+    startCombatRun(bus, state);
+    state.collectPickup({ xp: DRAFT_CONFIG.baseXpToLevel * 2 + DRAFT_CONFIG.xpStepPerLevel });
+    const levelDraft = state.getSnapshot().draft;
+
+    expect(state.claimCheckoutReward()).toBe(true);
+    expect(state.claimCheckoutReward()).toBe(false);
+    expect(state.getSnapshot()).toMatchObject({ level: 3, draft: { id: levelDraft.id }, pendingDraftsCount: 2 });
+    expect(state.rerollDraft().draft.choices[0].skillId).toBe('heavy_bumper');
+    state.pickDraftChoice(0);
+    expect(state.getSnapshot()).toMatchObject({ draft: { source: 'level_up' }, pendingDraftsCount: 1 });
+    state.pickDraftChoice(0);
+    expect(state.getSnapshot()).toMatchObject({ draft: { source: 'checkout_reward' }, pendingDraftsCount: 0 });
+    state.pickDraftChoice(0);
+    expect(state.getSnapshot().phase).toBe('combat');
+  });
+
+  it('replays the same seed and modifiers while keeping the loss record and resetting combat state', () => {
+    const { bus, state, emitted } = createHarness();
+    bus.on(EVENTS.INTRO_SKIP_REQUESTED, () => bus.emit(EVENTS.INTRO_COMPLETED));
+    state.startRun('cart', { seed: 'blue-moon', sidegrade: 'quick_scan', modifiers: ['lean_shift', 'lean_shift', 'unknown'] });
+    expect(state.getSnapshot()).toMatchObject({ hp: 65, damageMultiplier: 0.88, cooldownMultiplier: 0.88, runModifiers: ['lean_shift'] });
+    bus.emit(EVENTS.INTRO_COMPLETED);
+    const firstChoices = state.openDraft({ source: 'manual_spin' }).choices;
+    state.pickDraftChoice(0);
+    bus.emit(EVENTS.PLAYER_DAMAGED, { hp: 0, sourceId: 'spill_spitter' });
+    expect(state.getSnapshot()).toMatchObject({ phase: 'gameover', fatalDamageSource: 'Spill Spitter', runSeed: 'blue-moon' });
+
+    state.restartRun({ sameSeed: true });
+    expect(state.getSnapshot()).toMatchObject({
+      phase: 'combat', runSeed: 'blue-moon', hp: 65, fatalDamageSource: null,
+      shiftHistory: [{ runSeed: 'blue-moon', fatalDamageSource: 'Spill Spitter' }],
+    });
+    expect(state.openDraft({ source: 'manual_spin' }).choices).toEqual(firstChoices);
+    state.restartRun();
+    expect(state.getSnapshot().runSeed).not.toBe('blue-moon');
+    expect(emitted.filter(({ event }) => event === EVENTS.INTRO_SKIP_REQUESTED)).toHaveLength(2);
+  });
+
+  it('keeps random streams stable across purposes and floors', () => {
+    const first = createRunRandom('aisle-13', 1, 'enemies');
+    const later = createRunRandom('aisle-13', 2, 'enemies');
+    const loot = createRunRandom('aisle-13', 2, 'loot');
+    const samples = (random) => Array.from({ length: 8 }, random);
+    const expectedLater = samples(later);
+    samples(first);
+    samples(first);
+    expect(samples(createRunRandom('aisle-13', 2, 'enemies'))).toEqual(expectedLater);
+    expect(samples(loot)).not.toEqual(expectedLater);
+    expect(expectedLater).not.toEqual(samples(createRunRandom('aisle-14', 2, 'enemies')));
+    expect(normalizeRunSeed(' 2147483648 ')).toBe(2147483648);
+    expect(normalizeRunSeed('  aisles-13  ')).toBe('aisles-13');
+    expect(normalizeRunSeed('0001')).toBe('0001');
+  });
+
+  it('accepts only offered route choices and charges once for the Returns Register', () => {
+    const { bus, state, emitted } = createHarness();
+    startCombatRun(bus, state);
+    bus.emit(EVENTS.FLOOR_ROUTE_OFFERED, { choices: [{ floorId: 'cold_storage' }, { floorId: 'stockroom' }] });
+    expect(state.chooseFloorRoute('wet_produce')).toBe(false);
+    expect(state.chooseFloorRoute('stockroom')).toBe(true);
+    expect(emitted).toContainEqual({ event: EVENTS.FLOOR_ROUTE_CHOSEN, payload: { floorId: 'stockroom' } });
+    expect(state.openReturnsCache()).toBe(false);
+
+    bus.emit(EVENTS.FLOOR_CHANGED, { floorId: 'checkout_concourse', bonusCredits: 0 });
+    expect(state.getSnapshot().floorRoute).toBeNull();
+    expect(state.openReturnsCache()).toBe(true);
+    expect(state.getSnapshot()).toMatchObject({ credits: STARTING_CREDITS - DRAFT_CONFIG.returnsCacheCost, draft: { source: 'boss_jackpot' } });
+    state.pickDraftChoice(0);
+    expect(state.openReturnsCache()).toBe(false);
+  });
+
   it('enters intro cutscene on startRun and starts continuous combat on 1F Main Market with baseline stats and all 6 skills at 0', () => {
     const { bus, state, emitted } = createHarness();
 

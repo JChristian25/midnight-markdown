@@ -8,6 +8,7 @@ import {
 import { EVENTS } from '../../state/events.js';
 import {
   chunkKey,
+  deriveFloorSeed,
   findNearestOpenPoint,
   generateChunk,
   worldToChunk,
@@ -18,6 +19,9 @@ import {
   SPAWN_PLAZA_CENTER,
   hexToInt,
 } from './constants.js';
+
+const CHEST_PICKUP_RADIUS = 34;
+const PORTAL_CHEST_SEPARATION = PORTAL_CONFIG.interactRadius + CHEST_PICKUP_RADIUS + 4;
 
 /**
  * Manages infinite 3x3 chunk streaming, shelf collision resolution, Store Floor Portals,
@@ -41,6 +45,18 @@ export class WorldStreamer {
     s.obstaclesGroup?.refresh?.();
   }
 
+  updateCheckoutDepth(leadX, leadY) {
+    const s = this.scene;
+    const shelf = s.loadedChunks.get(chunkKey(0, 0))?.raisedShelf;
+    if (!shelf) return;
+    const { cx, cy, face, top, width, height } = shelf;
+    top.setPosition(cx - leadX * 0.12, cy - 4 - leadY * 0.12);
+    const player = s.player;
+    const nearFace = Math.abs(player.x - cx) < width / 2 + 20 &&
+      Math.abs(player.y - (cy + height / 2)) < 24;
+    face.setAlpha(nearFace ? 0.22 : s.checkoutEncounter.checkoutPowered ? 0.85 : 1);
+  }
+
   destroyChunkEntry(entry) {
     if (!entry) return;
     const s = this.scene;
@@ -48,6 +64,8 @@ export class WorldStreamer {
     for (const spr of entry.accentSprites || []) spr.destroy?.();
     for (const spr of entry.lightSprites || []) spr.destroy?.();
     for (const spr of entry.shadowRects || []) spr.destroy?.();
+    entry.raisedShelf?.face.destroy();
+    entry.raisedShelf?.top.destroy();
     for (const spr of entry.decorLabels || []) spr.destroy?.();
     for (const spr of entry.rackStripSprites || []) spr.destroy?.();
     for (const obs of entry.obstacleSprites || []) {
@@ -59,7 +77,7 @@ export class WorldStreamer {
     }
   }
 
-  createChunkVisuals(chunk) {
+  createChunkVisuals(chunk, deferLabels = false) {
     const s = this.scene;
     const floorCfg = STORE_FLOORS[s.floorId] || STORE_FLOORS.main_market;
     const floorTexKey = s.textures?.exists?.(`floor_${s.floorId}`)
@@ -120,9 +138,11 @@ export class WorldStreamer {
     const shadowRects = [];
     const obstacleSprites = [];
     const decorLabels = [];
+    const pendingLabels = [];
     const rackLights = [];
     const rackStripSprites = [];
 
+    let raisedShelf = null;
     let obsIdx = 0;
     for (const obs of chunk.obstacles) {
       const cx = obs.x + obs.width / 2;
@@ -141,6 +161,14 @@ export class WorldStreamer {
       s.obstaclesGroup.add(rack);
       rack.body?.updateFromGameObject?.();
       obstacleSprites.push(rack);
+      const shelf = chunk.checkout?.shelf;
+      if (shelf &&
+          obs.col === shelf.col && obs.row === shelf.row && typeof s.add.rectangle === 'function') {
+        const face = s.add.rectangle(cx, cy + obs.height / 2 - 3, obs.width, 12, 0x222c27).setDepth(7);
+        const top = s.add.tileSprite(cx, cy - 4, obs.width - 2, obs.height - 9, obs.textureKey).setDepth(8);
+        raisedShelf = { face, top, cx, cy, width: obs.width, height: obs.height };
+      }
+
 
       const rackHash = Math.abs((chunk.cx * 31 + chunk.cy * 17 + obsIdx * 13) % 10);
       if (rackHash < 3) {
@@ -182,35 +210,14 @@ export class WorldStreamer {
       obsIdx += 1;
 
       if (obs.wCols >= 2 && obs.hRows >= 2) {
-        const label = s.add
-          .text(cx, cy, obs.department, {
-            fontFamily: 'system-ui, -apple-system, sans-serif',
-            fontSize: '9px',
-            fontStyle: 'bold',
-            color: '#f8fafc',
-            backgroundColor: 'rgba(15, 23, 42, 0.78)',
-            padding: { x: 4, y: 2 },
-          })
-          .setOrigin(0.5)
-          .setDepth(7)
-          .setAlpha(0.9);
-        decorLabels.push(label);
+        pendingLabels.push({ x: cx, y: cy, text: obs.department, shelf: true });
       }
     }
 
-    if (chunk.zoneLabel && typeof s.add.text === 'function') {
-      const zoneStencil = s.add
-        .text(centerX, centerY, chunk.zoneLabel, {
-          fontFamily: 'system-ui, -apple-system, sans-serif',
-          fontSize: '12px',
-          fontStyle: 'bold',
-          color: '#1e293b',
-        })
-        .setOrigin(0.5)
-        .setDepth(1.5)
-        .setAlpha(0.22);
-      decorLabels.push(zoneStencil);
+    if (chunk.zoneLabel) {
+      pendingLabels.push({ x: centerX, y: centerY, text: chunk.zoneLabel, shelf: false });
     }
+    if (!deferLabels) this.createDecorLabels({ decorLabels, pendingLabels }, pendingLabels.length);
 
     const accentRgb =
       s.floorId === 'cold_storage'
@@ -247,10 +254,39 @@ export class WorldStreamer {
       shadowRects,
       obstacleSprites,
       decorLabels,
+      pendingLabels,
       rackStripSprites,
+      raisedShelf,
       rackLights,
       emergencyLights,
     };
+  }
+
+  createDecorLabels(entry, limit) {
+    const add = this.scene.add;
+    let created = 0;
+    while (entry.pendingLabels.length && created < limit) {
+      const { x, y, text, shelf } = entry.pendingLabels.shift();
+      const label = add.text?.(x, y, text, {
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        fontSize: shelf ? '9px' : '12px',
+        fontStyle: 'bold',
+        color: shelf ? '#f8fafc' : '#1e293b',
+        ...(shelf ? { backgroundColor: 'rgba(15, 23, 42, 0.78)', padding: { x: 4, y: 2 } } : {}),
+      });
+      if (label) entry.decorLabels.push(label.setOrigin(0.5).setDepth(shelf ? 7 : 1.5).setAlpha(shelf ? 0.9 : 0.22));
+      created += 1;
+    }
+    return created;
+  }
+
+  flushDecorLabels() {
+    let remaining = 4;
+    for (const entry of this.scene.loadedChunks.values()) {
+      if (!entry.pendingLabels?.length) continue;
+      remaining -= this.createDecorLabels(entry, remaining);
+      if (remaining === 0) break;
+    }
   }
 
   updateChunkStreaming(force = false) {
@@ -260,6 +296,7 @@ export class WorldStreamer {
     const { cx: pcx, cy: pcy } = worldToChunk(px, py);
 
     if (!force && s.playerChunk.cx === pcx && s.playerChunk.cy === pcy && s.loadedChunks.size > 0) {
+      this.flushDecorLabels();
       return false;
     }
 
@@ -283,7 +320,7 @@ export class WorldStreamer {
         if (s.loadedChunks.has(key)) continue;
 
         const chunk = generateChunk(s.floorSeed, s.floorId, cx, cy);
-        const entry = this.createChunkVisuals(chunk);
+        const entry = this.createChunkVisuals(chunk, !force);
         s.loadedChunks.set(key, entry);
         changed = true;
       }
@@ -307,7 +344,7 @@ export class WorldStreamer {
     this.clearAllChunks();
     s.floorId = STORE_FLOORS[floorId] ? floorId : 'main_market';
     s.floorNumber = Math.max(1, Number(floorNumber) || 1);
-    s.floorSeed = seed ?? ((s.runSeed + (s.floorNumber - 1) * 131071) >>> 0 || 1);
+    s.floorSeed = seed ?? deriveFloorSeed(s.runSeed, s.floorNumber);
     s._resetPlayerToSpawn();
     this.updateChunkStreaming(true);
     s._syncCameraBackground();
@@ -460,13 +497,21 @@ export class WorldStreamer {
       candX = px + Math.cos(angle) * dist;
       candY = py + Math.sin(angle) * dist;
     } else {
-      const angle = s.facingAngle + (Math.random() - 0.5) * 1.4;
-      const dist = 230 + Math.random() * 65;
+      const angle = s.facingAngle + ((s.runRandom?.('placements') ?? Math.random()) - 0.5) * 1.4;
+      const dist = 230 + (s.runRandom?.('placements') ?? Math.random()) * 65;
       candX = px + Math.cos(angle) * dist;
       candY = py + Math.sin(angle) * dist;
     }
 
-    const openPt = findNearestOpenPoint(s.loadedChunks, candX, candY, 34);
+    const options = {
+      requireLoadedFloor: true,
+      accept: (x, y) => Math.hypot(x - px, y - py) > PORTAL_CONFIG.interactRadius &&
+        !s.supplyChests.some((chest) => chest.active &&
+          Math.hypot(x - chest.x, y - chest.y) < PORTAL_CHEST_SEPARATION),
+    };
+    const openPt = findNearestOpenPoint(s.loadedChunks, candX, candY, 34, options) ??
+      findNearestOpenPoint(s.loadedChunks, px, py, 34, options);
+    if (!openPt) return null;
     const texKey = s.textures?.exists?.('portal_stairs') ? 'portal_stairs' : 'fx_circle';
     const sprite = s.add.image(openPt.x, openPt.y, texKey).setDepth(9);
     const scale = 60 / (sprite.width || 96);
@@ -525,51 +570,52 @@ export class WorldStreamer {
     }
 
     s.activePortal.remainingSec -= dtSec;
+    if (s.activePortal.remainingSec <= 0) {
+      this.despawnPortal(true);
+      return;
+    }
     const dist = Math.hypot(
       (s.player?.x ?? 0) - s.activePortal.x,
       (s.player?.y ?? 0) - s.activePortal.y
     );
 
     if (dist <= PORTAL_CONFIG.interactRadius) {
-      this.enterPortal();
-      return;
-    }
-
-    if (s.activePortal.remainingSec <= 0) {
-      this.despawnPortal(true);
+      if (!s.departmentSystem?.offerRoutes(s.activePortal, PORTAL_CONFIG.interactRadius)) {
+        this.enterPortal();
+      }
     }
   }
 
-  enterPortal() {
+  enterPortal(targetFloorId = this.scene.activePortal?.floorId, { routeChoice = false } = {}) {
     const s = this.scene;
-    if (!s.activePortal) return;
-
-    const targetFloorId = s.activePortal.floorId;
+    if (!targetFloorId) return;
     const floorDef = STORE_FLOORS[targetFloorId] || STORE_FLOORS.main_market;
     const nextFloorNumber = s.floorNumber + 1;
+    const healAmount = routeChoice && floorDef.id === 'stockroom' ? 0 : PORTAL_CONFIG.healAmount;
 
     s._clearCombatEntities();
 
     s.floorId = floorDef.id;
     s.floorNumber = nextFloorNumber;
-    s.floorSeed = (s.runSeed + (s.floorNumber - 1) * 131071) >>> 0 || 1;
+    s.floorSeed = deriveFloorSeed(s.runSeed, s.floorNumber);
     s.portalTimerSec = PORTAL_CONFIG.repeatSpawnSec;
 
     this.rebuildWorldAtSpawn(s.floorId, s.floorNumber, s.floorSeed);
+    s.departmentSystem?.enter(s.floorId, { routeChoice });
     s._setCombatCamera();
     s.bgm.setMode('combat');
 
     s.playerStats.hp = Math.min(
       s.playerStats.maxHp,
-      s.playerStats.hp + PORTAL_CONFIG.healAmount
+      s.playerStats.hp + healAmount
     );
 
     s.sfx.playPortalWarp();
-    s.cameras?.main?.flash?.(260, 125, 235, 255);
+    if (!s.reducedCameraMotion?.matches) s.cameras?.main?.fadeIn?.(260, 12, 19, 23);
     s._spawnFloatingText(
       SPAWN_PLAZA_CENTER.x,
       SPAWN_PLAZA_CENTER.y - 28,
-      `${floorDef.code} +$${PORTAL_CONFIG.arrivalBonusCredits} +${PORTAL_CONFIG.healAmount}HP`,
+      `${floorDef.code} +$${PORTAL_CONFIG.arrivalBonusCredits}${healAmount ? ` +${healAmount}HP` : ''}`,
       '#38bdf8'
     );
 
@@ -578,8 +624,9 @@ export class WorldStreamer {
       floorName: floorDef.name,
       floorNumber: s.floorNumber,
       bonusCredits: PORTAL_CONFIG.arrivalBonusCredits,
-      healAmount: PORTAL_CONFIG.healAmount,
+      healAmount,
     });
+    s.workOrderSystem?.enter();
 
     s.bus?.emit(EVENTS.LAYOUT_GENERATED, {
       seed: s.floorSeed,
@@ -627,12 +674,23 @@ export class WorldStreamer {
     }
   }
 
+  findSupplyChestPoint(worldX, worldY) {
+    const s = this.scene;
+    const portal = s.activePortal;
+    const options = {
+      requireLoadedFloor: true,
+      accept: (x, y) => !portal || Math.hypot(x - portal.x, y - portal.y) >= PORTAL_CHEST_SEPARATION,
+    };
+    return findNearestOpenPoint(s.loadedChunks, worldX, worldY, 20, options) ??
+      findNearestOpenPoint(s.loadedChunks, s.player?.x, s.player?.y, 20, options);
+  }
+
   spawnSupplyChest(worldX, worldY, isJackpot = false) {
     const s = this.scene;
     if (!isJackpot && s.supplyChests.length >= MAX_ACTIVE_CHESTS) return null;
+    const openPt = this.findSupplyChestPoint(worldX, worldY);
+    if (!openPt) return null;
     this.ensureSupplyChestTexture();
-
-    const openPt = findNearestOpenPoint(s.loadedChunks, worldX, worldY, 20);
     const key = s.textures?.exists?.('supply_chest') ? 'supply_chest' : 'fx_circle';
     const ringColor = isJackpot ? 0xfacc15 : 0xf59e0b;
     let ring = null;
@@ -669,13 +727,13 @@ export class WorldStreamer {
     if (s.chestSpawnTimerSec <= 0) {
       s.chestSpawnTimerSec = 26;
       if (s.supplyChests.length < MAX_ACTIVE_CHESTS && s.player) {
-        const angle = Math.random() * Math.PI * 2;
-        const dist = 220 + Math.random() * 190;
+        const angle = (s.runRandom?.('placements') ?? Math.random()) * Math.PI * 2;
+        const dist = 220 + (s.runRandom?.('placements') ?? Math.random()) * 190;
         const cx = s.player.x + Math.cos(angle) * dist;
         const cy = s.player.y + Math.sin(angle) * dist;
-        const isJackpot = Math.random() < 0.35;
-        this.spawnSupplyChest(cx, cy, isJackpot);
-        s.bus?.emit(EVENTS.ALERT_TOAST, {
+        const isJackpot = (s.runRandom?.('loot') ?? Math.random()) < 0.35;
+        const chest = this.spawnSupplyChest(cx, cy, isJackpot);
+        if (chest) s.bus?.emit(EVENTS.ALERT_TOAST, {
           title: 'SUPPLY DROP',
           message: isJackpot
             ? 'JACKPOT SUPPLY CHEST spotted nearby — check your Aisle Radar!'
@@ -714,7 +772,7 @@ export class WorldStreamer {
         continue;
       }
 
-      if (Math.hypot(px - chest.x, py - chest.y) <= 34) {
+      if (Math.hypot(px - chest.x, py - chest.y) <= CHEST_PICKUP_RADIUS) {
         this.collectSupplyChest(chest);
         s.supplyChests.splice(i, 1);
       }

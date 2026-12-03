@@ -1320,13 +1320,21 @@ export class SfxManager {
     }
   }
 
+  playMannequinScrape(x, listenerX) {
+    this._playSound(pickRandom(STEP_KEYS), {
+      volume: 0.36,
+      pan: this.computePan(x, listenerX),
+      rate: 0.68,
+    });
+  }
+
   /**
    * Eerie porcelain lock click when a Weeping Mannequin petrifies in the flashlight beam.
    */
-  playMannequinFreeze(x = DEFAULT_LISTENER_X, listenerX = DEFAULT_LISTENER_X) {
+  playMannequinFreeze(x = DEFAULT_LISTENER_X, listenerX = DEFAULT_LISTENER_X, { throttle = true } = {}) {
     const nowMs = Date.now();
-    if (nowMs - (this._lastFreezeSfxAt || 0) < 280) return;
-    this._lastFreezeSfxAt = nowMs;
+    if (throttle && nowMs - (this._lastFreezeSfxAt || 0) < 280) return;
+    if (throttle) this._lastFreezeSfxAt = nowMs;
 
     const synth = this._prepareSynth(x, listenerX);
     if (!synth) return;

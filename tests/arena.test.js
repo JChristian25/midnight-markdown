@@ -1,3 +1,4 @@
+import { RunState } from '../src/state/runState.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -97,6 +98,7 @@ const mockedPhaserState = vi.hoisted(() => {
 
     setDepth() { return this; }
     setPosition(x, y) { this.x = x; this.y = y; return this; }
+    setText(text) { this.text = text; return this; }
     setVelocity(vx = 0, vy = 0) {
       this.body.velocity.x = vx;
       this.body.velocity.y = vy;
@@ -318,6 +320,8 @@ vi.mock('phaser', () => ({
 import {
   CAMERA_CONFIG,
   COMBO_CONFIG,
+  DRAFT_CONFIG,
+  ENEMIES,
   HUD_ICONS,
   INTRO_CONFIG,
   PORTAL_CONFIG,
@@ -330,6 +334,7 @@ import { createGame } from '../src/game/createGame.js';
 import {
   CHUNK_CONFIG,
   chunkKey,
+  deriveFloorSeed,
   findNearestOpenPoint,
   generateChunk,
   validateChunk,
@@ -349,6 +354,7 @@ import {
 } from '../src/game/raycastLight.js';
 import { ensureTextures } from '../src/game/textures.js';
 import { EVENTS, EventBus } from '../src/state/events.js';
+import { WORK_ORDER_BOARD, getWorkOrderMarker } from '../src/state/workOrders.js';
 
 describe('infiniteWorld chunk streaming & validation', () => {
   it('maps positive and negative world coordinates to deterministic chunks and keys', () => {
@@ -469,6 +475,77 @@ describe('infiniteWorld chunk streaming & validation', () => {
     const cx = Math.max(obs.x, Math.min(resolved.x, obs.x + obs.width));
     const cy = Math.max(obs.y, Math.min(resolved.y, obs.y + obs.height));
     expect(Math.hypot(resolved.x - cx, resolved.y - cy)).toBeGreaterThanOrEqual(19.5);
+  });
+
+  it('validates floor geometry across a bounded seed sweep at chunk seams', () => {
+    const seeds = [0, 1, 2, 17, 42, 256, 9999, 0x7fffffff, 'aisle-alpha', 'aisle-beta'];
+    const coordinates = [[0, 0], [-1, -1], [-1, 0], [0, -1], [1, 1]];
+    for (const seed of seeds) {
+      for (const floorId of STORE_FLOOR_ORDER) {
+        for (const [cx, cy] of coordinates) {
+          const chunk = generateChunk(seed, floorId, cx, cy);
+          expect(validateChunk(chunk).errors, `${seed} / ${floorId} / ${cx},${cy}`).toEqual([]);
+        }
+      }
+    }
+  });
+
+  it('generates three Checkout layouts with clear fixtures and a bypass to both exits across 210 seeds', () => {
+    const layouts = new Set();
+    const { tileSize, tilesPerChunk } = CHUNK_CONFIG;
+    for (const seed of [...Array.from({ length: 208 }, (_, i) => i), 'register-corner', 'night-shift']) {
+      const chunk = generateChunk(seed);
+      const checkout = chunk.checkout;
+      layouts.add(checkout.id);
+      expect(generateChunk(seed).checkout).toEqual(checkout);
+      expect(validateChunk(chunk).errors, String(seed)).toEqual([]);
+      const chunks = new Map([[chunk.key, chunk]]);
+      for (const { x, y } of [checkout.breaker, checkout.light, checkout.mannequin, ...checkout.escalators]) {
+        expect(findNearestOpenPoint(chunks, x, y, 14, { requireLoadedFloor: true })).toEqual({ x, y });
+      }
+
+      // Remove the entry edge that triggers staging. Both exits must still have a floor path.
+      const { lane, entryAxis, entryDirection } = checkout;
+      const vertical = entryAxis === 'y';
+      const edge = vertical ? lane.top : entryDirection > 0 ? lane.left : lane.right;
+      const queue = [[8, 8]];
+      const visited = new Set(['8,8']);
+      for (const [col, row] of queue) {
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const x = col + dx;
+          const y = row + dy;
+          if (x < 0 || y < 0 || x >= tilesPerChunk || y >= tilesPerChunk || chunk.grid[y][x] !== 'floor') continue;
+          const before = ((vertical ? row : col) + 0.5) * tileSize;
+          const after = ((vertical ? y : x) + 0.5) * tileSize;
+          const cross = ((vertical ? col : row) + 0.5) * tileSize;
+          if ((before - edge) * (after - edge) <= 0 && before !== after &&
+              cross >= (vertical ? lane.left : lane.top) && cross <= (vertical ? lane.right : lane.bottom)) continue;
+          const key = `${x},${y}`;
+          if (!visited.has(key)) {
+            visited.add(key);
+            queue.push([x, y]);
+          }
+        }
+      }
+      for (const exit of checkout.escalators) {
+        expect(visited.has(`${Math.floor(exit.x / tileSize)},${Math.floor(exit.y / tileSize)}`), String(seed)).toBe(true);
+      }
+    }
+    expect(layouts.size).toBe(3);
+    expect(generateChunk(42, 'main_market', 1, 0).checkout).toBeUndefined();
+    expect(generateChunk(42, 'stockroom').checkout).toBeUndefined();
+  });
+
+  it('requires loaded walkable floor when placing constrained rewards', () => {
+    const chunk = generateChunk(1, 'main_market', 0, 0);
+    const chunks = new Map([[chunk.key, chunk]]);
+    const accepted = findNearestOpenPoint(chunks, -4, 230, 20, {
+      requireLoadedFloor: true,
+      accept: (x) => x > 10,
+    });
+    expect(accepted.x).toBeGreaterThan(10);
+    expect(chunk.grid[Math.floor(accepted.y / 40)][Math.floor(accepted.x / 40)]).toBe('floor');
+    expect(findNearestOpenPoint(chunks, -900, 230, 20, { requireLoadedFloor: true })).toBeNull();
   });
 });
 
@@ -969,6 +1046,50 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     expect(scene.getDebugSnapshot().floorNumber).toBe(3);
   });
 
+  it('keeps the boss jackpot collectible while its automatic portal is open', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 1 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    scene.player.setPosition(320, 320);
+    const boss = scene.debugSpawnBoss();
+    boss.setPosition(30, 400);
+    scene._damageBoss(boss, boss.hp + 1);
+
+    const portal = scene.activePortal;
+    const chest = scene.supplyChests.find((entry) => entry.isJackpot);
+    expect(portal).toBeTruthy();
+    expect(chest).toBeTruthy();
+    expect(Math.hypot(portal.x - chest.x, portal.y - chest.y))
+      .toBeGreaterThan(PORTAL_CONFIG.interactRadius + 34);
+
+    scene.player.setPosition(chest.x, chest.y);
+    scene.worldStreamer.updatePortalLifecycle(0.016);
+    scene.worldStreamer.updateSupplyChests(0.016, 16);
+    expect(scene.floorNumber).toBe(1);
+    expect(scene.activePortal).toBe(portal);
+    expect(chest.active).toBe(false);
+  });
+
+  it('keeps named run seeds distinct across actual floor transitions', () => {
+    const enterFloors = (seed) => {
+      const { bus, scene } = bootScene();
+      bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed });
+      bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+      expect(scene.floorSeed).toBe(seed);
+      return ['cold_storage', 'stockroom'].map((id) => {
+        scene.worldStreamer.enterPortal(id);
+        return scene.floorSeed;
+      });
+    };
+    const alpha = enterFloors('aisle-alpha');
+    const beta = enterFloors('aisle-beta');
+    expect(alpha).toEqual(enterFloors('aisle-alpha'));
+    expect(alpha[0]).not.toBe(beta[0]);
+    expect(alpha[1]).not.toBe(beta[1]);
+    expect(enterFloors(8888)).toEqual([139959, 271030]);
+    expect(deriveFloorSeed(0, 1)).toBe(0);
+  });
+
   it('evaluates raycast line-of-sight & flashlight cone illumination across shelf AABBs', () => {
     const shelves = [{ x: 140, y: 80, width: 40, height: 80 }];
 
@@ -1013,6 +1134,353 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     litMannequin.setPosition(px + 200, py);
     scene.update(0, 16);
     expect(litMannequin.isPetrified).toBe(false);
+  });
+
+  it('stages the checkout stalker on the spawn-side approach and honors beam occlusion', () => {
+    const seed = 4242;
+    const { mannequin } = generateChunk(seed).checkout;
+    const { bus, scene } = bootScene();
+    const alerts = vi.fn();
+    bus.on(EVENTS.ALERT_TOAST, alerts);
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    scene.weaponCooldowns.cart = 10000;
+    scene.spawnTimerMs = 10000;
+    scene.update(0, 16);
+    scene.player.setPosition(390, 315);
+    scene.update(16, 16);
+
+    const stalker = scene.checkoutEncounter.stalker;
+    expect(stalker).toBeTruthy();
+    expect(stalker.isPetrified).toBe(true);
+    expect(stalker.texture.key).toBe('enemy_checkout_stalker_stride');
+    expect(alerts.mock.calls.some(([alert]) => alert.id === 'mannequin_intro')).toBe(false);
+    expect(scene.seenMannequinAlert).toBe(false);
+    expect(hasRaycastLineOfSight(415, 410, mannequin.x, mannequin.y, scene._activeObstacles)).toBe(false);
+
+    const scrape = vi.spyOn(scene.sfx, 'playMannequinScrape');
+    scene.player.setPosition(415, 410);
+    scene.aimAngle = scene.facingAngle = Math.atan2(mannequin.y - 410, mannequin.x - 415);
+    scene.update(116, 100);
+    scene.update(216, 100);
+    expect(stalker.x).toBe(mannequin.x);
+    for (let i = 3; i <= 10; i += 1) scene.update(i * 100 + 16, 100);
+    expect(Math.hypot(stalker.x - mannequin.x, stalker.y - mannequin.y)).toBeCloseTo(CHUNK_CONFIG.tileSize);
+    expect(scrape).toHaveBeenCalledTimes(1);
+
+    scene.player.setPosition(555, 418);
+    scene.aimAngle = scene.facingAngle = Math.atan2(stalker.y - 418, stalker.x - 555);
+    scene.update(1032, 16);
+    expect(stalker.isPetrified).toBe(true);
+  });
+
+  it.each([1, 4242, 98765])('stages and powers Checkout at the generated coordinates for seed %s', (seed) => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    scene.weaponCooldowns.cart = 10000;
+    scene.spawnTimerMs = 10000;
+    scene.update(0, 16);
+
+    const encounter = scene.checkoutEncounter;
+    const { breaker, mannequin, light, escalators } = generateChunk(seed).checkout;
+    expect(encounter.layout).toBe(scene.loadedChunks.get('0,0').chunk.checkout);
+    scene.player.setPosition(breaker.x, breaker.y);
+    scene.update(16, 16);
+    expect(encounter.stalker.x).toBe(mannequin.x);
+    expect(encounter.stalker.y).toBe(mannequin.y);
+    expect(encounter.togglePower()).toBe(true);
+    expect(encounter.isCeilingLit(light.x, light.y)).toBe(true);
+    scene.player.setPosition(escalators[0].x, escalators[0].y);
+    scene.update(32, 16);
+    expect(scene.floorId).toBe('main_market');
+    scene.player.setPosition(breaker.x, breaker.y);
+    encounter.switchCooldownMs = 0;
+    expect(encounter.togglePower()).toBe(true);
+    scene.player.setPosition(escalators[1].x, escalators[1].y);
+    scene.update(48, 16);
+    expect(scene.floorId).toBe('stockroom');
+  });
+
+  it('routes checkout power between a mannequin-freezing light and the local escalator', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 4242 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    scene.weaponCooldowns.cart = 10000;
+    scene.update(0, 16);
+    scene.player.setPosition(418, 313);
+    scene.aimAngle = scene.facingAngle = Math.PI;
+    scene.update(16, 16);
+    const encounter = scene.checkoutEncounter;
+    const stalker = encounter.stalker;
+    stalker.body.reset(510, 310);
+    expect(stalker.isPetrified).toBe(false);
+
+    encounter.togglePower();
+    scene.update(32, 16);
+    expect(stalker.isPetrified).toBe(true);
+    encounter.togglePower();
+    expect(encounter.checkoutPowered).toBe(true);
+    expect(encounter.isCeilingLit(480, 368)).toBe(false);
+    scene.player.setPosition(580, 405);
+    scene.update(48, 16);
+    expect(scene.floorId).toBe('main_market');
+
+    scene.player.setPosition(418, 313);
+    for (let frame = 1; frame <= 30; frame += 1) scene.update(48 + frame * 100, 100);
+    encounter.togglePower();
+    expect(encounter.checkoutPowered).toBe(false);
+    scene.player.setPosition(580, 405);
+    scene.update(3064, 16);
+    expect(scene.floorNumber).toBe(2);
+    expect(scene.floorId).toBe('cold_storage');
+    expect(encounter.breakerLabel).toBeNull();
+  });
+
+  it('claims the Checkout reward, then takes the Receiving escalator and activates its shutter', () => {
+    const bus = new EventBus();
+    const runState = new RunState(bus);
+    const scene = new ArenaScene({ bus, runState });
+    scene.init({ bus, runState });
+    scene.create();
+    runState.startRun('cart', { seed: 4242 });
+    runState.skipIntro();
+
+    scene.weaponCooldowns.cart = 10000;
+    scene.update(0, 16);
+    scene.player.setPosition(418, 313);
+    scene.aimAngle = scene.facingAngle = Math.PI;
+    scene.update(16, 16);
+    const encounter = scene.checkoutEncounter;
+    encounter.stalker.body.reset(510, 310);
+    expect(encounter.togglePower()).toBe(true);
+    scene.update(32, 16);
+    expect(encounter.stalker.isPetrified).toBe(true);
+    encounter.switchCooldownMs = 0;
+    expect(encounter.togglePower()).toBe(true);
+    expect(runState.getSnapshot().draft.source).toBe('checkout_reward');
+    runState.pickDraftChoice(0);
+    expect(runState.claimCheckoutReward()).toBe(false);
+
+    scene.player.setPosition(580, 220);
+    scene.update(48, 16);
+    expect(runState.getSnapshot().floorRoute).toBeNull();
+    expect(scene.floorId).toBe('stockroom');
+    expect(scene.supplyChests).toHaveLength(1);
+    scene.player.setPosition(320, 240);
+    expect(scene.departmentSystem.interact()).toBe(true);
+    expect(scene.departmentSystem.shutter.active).toBe(true);
+    expect(scene._activeObstacles.some((obstacle) => obstacle.width === 84 && obstacle.height === 18)).toBe(true);
+    expect(scene._isWalkableCircle(240, 187, 12)).toBe(true);
+    expect(scene.departmentSystem.interact()).toBe(false);
+  });
+
+  it('holds combo decay during clear reinforcement lulls and resumes when threats return', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 4242 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    scene.enemies.clear(true, true);
+    scene.combatTimeElapsed = 26;
+    scene.comboCount = 8;
+    scene.comboDecayMs = 2000;
+    scene.update(16, 16);
+    expect(scene.comboDecayMs).toBe(2000);
+    scene.debugSpawnEnemy('expired_can', 320, 400);
+    scene.update(32, 16);
+    expect(scene.comboDecayMs).toBe(1984);
+  });
+
+  it('accepts a Receiving work order through the world interaction and pays once for clearing its aisle', () => {
+    const bus = new EventBus();
+    const runState = new RunState(bus);
+    const scene = new ArenaScene({ bus, runState });
+    scene.init({ bus, runState });
+    scene.create();
+    runState.startRun('cart', { seed: 4242 });
+    runState.skipIntro();
+    scene.worldStreamer.enterPortal('stockroom', { routeChoice: true });
+    const credits = runState.getSnapshot().credits;
+
+    expect(runState.getSnapshot().workOrder).toMatchObject({
+      title: 'Clearance Rush',
+      status: 'available',
+    });
+
+    scene.player.setPosition(WORK_ORDER_BOARD.x, WORK_ORDER_BOARD.y);
+    bus.emit(EVENTS.WORLD_INTERACTION_REQUESTED);
+    expect(runState.getSnapshot().workOrder.status).toBe('active');
+
+    const marker = getWorkOrderMarker(runState.workOrder);
+    const defeat = (x, y) => bus.emit(EVENTS.ENEMY_DEFEATED, {
+      type: 'expired_can', x, y, xp: 0, credits: 0,
+    });
+    defeat(marker.x + marker.radius + 1, marker.y);
+    expect(runState.getSnapshot().workOrder.progress).toBe(0);
+    for (let i = 0; i < 5; i += 1) defeat(marker.x, marker.y);
+
+    const completed = runState.getSnapshot();
+    expect(completed.workOrder).toMatchObject({ status: 'complete', progress: 4 });
+    expect(completed.workOrdersCompleted).toBe(1);
+    expect(completed.lastWorkOrder).toMatchObject({ title: 'Clearance Rush', outcome: 'complete' });
+    expect(completed.credits).toBe(credits + DRAFT_CONFIG.manualSpinCost);
+
+    runState.restartRun({ sameSeed: true });
+    expect(runState.getSnapshot()).toMatchObject({
+      workOrder: null,
+      workOrdersCompleted: 0,
+      lastWorkOrder: null,
+    });
+  });
+
+  it('keeps streamed collision ready and builds decoration in bounded batches', () => {
+    const { scene } = bootScene();
+    scene.player.setPosition(1285, 1285);
+    expect(scene._updateChunkStreaming()).toBe(true);
+    const entry = scene.loadedChunks.get('2,2');
+    expect(entry.obstacleSprites).toHaveLength(entry.chunk.obstacles.length);
+    expect(entry.pendingLabels.length).toBeGreaterThan(0);
+    const pending = () => [...scene.loadedChunks.values()]
+      .reduce((count, chunk) => count + chunk.pendingLabels.length, 0);
+    const before = pending();
+    expect(scene._updateChunkStreaming()).toBe(false);
+    expect(before - pending()).toBe(4);
+    while (pending()) scene._updateChunkStreaming();
+    expect(entry.decorLabels.length).toBeGreaterThan(0);
+  });
+
+  it('paces the opening and holds reinforcements during lulls and a boss entrance', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 4242 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    expect(scene._getLivingEnemies()).toHaveLength(1);
+    const spawn = vi.spyOn(scene.enemySystem, 'spawnEnemy');
+    scene._updateSpawning(3999);
+    expect(spawn).not.toHaveBeenCalled();
+    scene._updateSpawning(1);
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    scene.spawnTimerMs = 0;
+    scene.combatTimeElapsed = 26;
+    scene._updateSpawning(100);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    scene.combatTimeElapsed = 35;
+    scene._updateMilestoneBosses(0);
+    scene._updateSpawning(100);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(scene.activeBoss.active).toBe(true);
+  });
+
+  it('leads the camera with player motion and removes the offset in reduced motion', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 4242 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    const camera = scene.cameras.main;
+    camera.setFollowOffset = vi.fn();
+    scene.player.setVelocity(192, 0);
+    scene.aimAngle = Math.PI;
+    scene._updateCombatFraming(220);
+    expect(scene.cameraLead.x).toBeGreaterThan(20);
+    expect(scene.cameraLead.x).toBeLessThan(40);
+    expect(camera.setFollowOffset.mock.lastCall[0]).toBeLessThan(0);
+
+    scene.reducedCameraMotion = { matches: true };
+    scene._updateCombatFraming(16);
+    expect(scene.cameraLead.x).toBe(0);
+    const shelf = scene.loadedChunks.get(chunkKey(0, 0)).raisedShelf;
+    expect(shelf.top.x).toBe(shelf.cx);
+  });
+
+  it('treats the dash flare as a stun and honors a beam capture during that stun', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 4242 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    scene.weaponCooldowns.cart = 10000;
+    scene.spawnTimerMs = 10000;
+    scene.update(0, 16);
+    scene.player.setPosition(390, 310);
+    scene.aimAngle = scene.facingAngle = Math.PI;
+    scene.update(16, 16);
+
+    const encounter = scene.checkoutEncounter;
+    const stalker = encounter.stalker;
+    expect(stalker.isPetrified).toBe(false);
+    scene.flareFlashMs = 400;
+    stalker.blindTimerMs = 400;
+    scene.update(116, 100);
+    expect(stalker.isPetrified).toBe(true);
+    expect(encounter.burstAvailable).toBe(false);
+
+    scene.aimAngle = scene.facingAngle = 0;
+    scene.update(216, 100);
+    expect(encounter.burstAvailable).toBe(true);
+    scene.aimAngle = scene.facingAngle = Math.PI;
+    scene.update(316, 100);
+    expect(stalker.x).toBe(encounter.layout.mannequin.x);
+    scene.update(416, 100);
+    scene.update(516, 100);
+    expect(stalker.x).toBe(encounter.layout.mannequin.x);
+    scene.update(616, 100);
+    expect(stalker.x).toBe(encounter.layout.mannequin.x);
+    scene.update(716, 100);
+    expect(stalker.x).toBeLessThan(encounter.layout.mannequin.x);
+  });
+
+  it('bypasses a contested checkout and ends staging when a hazard reaches the approach', () => {
+    const { bus, scene } = bootScene();
+    const start = () => {
+      bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 4242 });
+      bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+      scene.weaponCooldowns.cart = 10000;
+      scene.update(0, 16);
+    };
+    start();
+    scene.enemySystem.spawnAcidPuddle(390, 315);
+    scene.player.setPosition(390, 315);
+    scene.update(16, 16);
+    expect(scene.checkoutEncounter.stalker).toBeNull();
+    expect(scene.checkoutEncounter.available).toBe(false);
+
+    start();
+    scene.player.setPosition(390, 315);
+    scene.update(16, 16);
+    const stalker = scene.checkoutEncounter.stalker;
+    expect(stalker).toBeTruthy();
+    scene.enemySystem.spawnAcidPuddle(330, 315, 20);
+    scene.update(32, 16);
+    expect(scene.checkoutEncounter.stalker).toBeNull();
+    expect(stalker.active).toBe(true);
+    expect(stalker.texture.key).toBe('enemy_weeping_mannequin');
+    expect(scene.checkoutEncounter.blocksSpawn(390, 315, 13)).toBe(false);
+  });
+
+  it('skips reverse entry and restores ordinary combat when the checkout window expires', () => {
+    const { bus, scene } = bootScene();
+    const start = () => {
+      bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 4242 });
+      bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+      scene.weaponCooldowns.cart = 10000;
+      scene.spawnTimerMs = 10000;
+    };
+    start();
+    scene.player.setPosition(620, 315);
+    scene.update(0, 16);
+    scene.player.setPosition(590, 315);
+    scene.update(16, 16);
+    expect(scene.checkoutEncounter.available).toBe(false);
+    expect(scene.checkoutEncounter.stalker).toBeNull();
+
+    start();
+    scene.update(0, 16);
+    scene.player.setPosition(390, 315);
+    scene.update(16, 16);
+    const stalker = scene.checkoutEncounter.stalker;
+    expect(stalker.isPetrified).toBe(true);
+    for (let i = 1; i <= 79; i += 1) scene.update(16 + i * 100, 100);
+    expect(scene.checkoutEncounter.stalker).toBe(stalker);
+    scene.update(8016, 100);
+    expect(scene.checkoutEncounter.stalker).toBeNull();
+    expect(stalker.active).toBe(true);
+    expect(stalker.texture.key).toBe('enemy_weeping_mannequin');
   });
 
   it('spawns Spill Spitter ranged globs & acid puddles plus floor-exclusive enemies', () => {
@@ -1061,6 +1529,66 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     );
     expect(() => scene._damageEnemy(imp, imp.hp + 50)).not.toThrow();
     expect(() => scene._damageEnemy(wraith, wraith.hp + 50)).not.toThrow();
+  });
+
+  it('fires a Spitter glob on its locked zero-radian warning after a late dodge', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 5151 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    scene.player.setPosition(320, 320);
+    const spitter = scene.debugSpawnEnemy('spill_spitter', 120, 320);
+    spitter.attackCooldownMs = 0;
+
+    scene.enemySystem.updateSpillSpitterAI(spitter, 16, 320, 320);
+    expect(spitter.aiState).toBe('windup');
+    scene.enemySystem.updateSpillSpitterAI(spitter, 260, 320, 320);
+    expect(spitter.chargeAngle).toBe(0);
+    scene.player.setPosition(320, 420);
+    scene.enemySystem.updateSpillSpitterAI(spitter, ENEMIES.spill_spitter.windupMs, 320, 420);
+
+    const glob = scene.enemyProjectiles.getChildren().at(-1);
+    expect(glob.body.velocity.x).toBe(ENEMIES.spill_spitter.projectileSpeed);
+    expect(glob.body.velocity.y).toBe(0);
+  });
+
+  it('applies a single slow factor as a ranged Spitter chases', () => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 5151 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    scene.flashlightOn = false;
+    const spitter = scene.debugSpawnEnemy('spill_spitter', 120, 320);
+    spitter.baseSpeed = 78;
+    spitter.slowTimerMs = 400;
+    spitter.slowFactor = 0.5;
+    scene.enemySystem.updateSpillSpitterAI(spitter, 16, 520, 320);
+    expect(spitter.body.velocity).toEqual({ x: 39, y: 0 });
+  });
+
+  it.each(['windup', 'recover'])('recycles Soda attack visuals from %s without dropping status', (state) => {
+    const { bus, scene } = bootScene();
+    bus.emit(EVENTS.START_NEW_RUN, { starterWeaponId: 'cart', seed: 5151 });
+    bus.emit(EVENTS.INTRO_SKIP_REQUESTED);
+    const soda = scene.debugSpawnEnemy('spoiled_soda', 320, 320);
+    soda.setPosition(1500, 320);
+    soda.aiState = state;
+    soda.aiTimerMs = 900;
+    soda.foamAccumMs = 30;
+    soda.blindTimerMs = 200;
+    soda.slowTimerMs = 400;
+    soda.attackCooldownMs = 750;
+    soda.setAlpha(0.82).setScale(1.5).setRotation(0.3);
+
+    scene.enemySystem.updateEnemies(16);
+    expect(soda.aiState).toBe('approach');
+    expect(soda.aiTimerMs).toBe(0);
+    expect(soda.alpha).toBe(1);
+    expect(soda.rotation).toBe(0);
+    expect(soda.scaleX).toBe(soda.baseScaleX);
+    expect(soda.scaleY).toBe(soda.baseScaleY);
+    expect(soda.foamAccumMs).toBe(0);
+    expect(soda.blindTimerMs).toBe(184);
+    expect(soda.slowTimerMs).toBe(384);
+    expect(soda.attackCooldownMs).toBe(750);
   });
 
   it('triggers Emergency Flash Dash + Strobe Flare, blinds nearby foes, petrifies Mannequins, and enforces cooldown', () => {
@@ -1284,7 +1812,7 @@ describe('Phaser 4 createGame & ArenaScene infinite arena, drafts, bosses, and p
     expect(collectedEvents.some((e) => e.kind === 'battery')).toBe(true);
 
     // 3. Critical hits & throttled hit-stop decay cleanly
-    const critSpy = vi.spyOn(Math, 'random').mockReturnValue(0.01);
+    const critSpy = vi.spyOn(scene, 'runRandom').mockReturnValue(0.01);
     try {
       const roll = scene.rollCritDamage(20);
       expect(roll.isCrit).toBe(true);

@@ -77,8 +77,9 @@ export class PickupSystem {
       sprite.setScale?.(displaySize / (sprite.width || displaySize));
     }
 
-    const angle = Math.random() * Math.PI * 2;
-    const popSpeed = isOrb ? 85 + Math.random() * 45 : 70 + Math.random() * 75;
+    const random = () => s.runRandom?.('pickup_motion') ?? Math.random();
+    const angle = random() * Math.PI * 2;
+    const popSpeed = isOrb ? 85 + random() * 45 : 70 + random() * 75;
 
     const pickup = {
       kind,
@@ -103,6 +104,7 @@ export class PickupSystem {
    * Spawns magnetic drops on regular or boss defeat without modifying baseline ENEMY_DEFEATED payouts.
    */
   spawnEnemyDrops(x, y, _enemyType, isBoss = false) {
+    const random = () => this.scene.runRandom?.('loot') ?? Math.random();
     if (isBoss) {
       for (let i = 0; i < 6; i += 1) {
         const ang = (i / 6) * Math.PI * 2;
@@ -112,18 +114,18 @@ export class PickupSystem {
         const ang = (i / 4) * Math.PI * 2 + 0.4;
         this.spawnPickup('xp_gem', x + Math.cos(ang) * 18, y + Math.sin(ang) * 18, 8);
       }
-      this.spawnPickup(Math.random() < 0.55 ? 'magnet' : 'frenzy', x, y, 0);
+      this.spawnPickup(random() < 0.55 ? 'magnet' : 'frenzy', x, y, 0);
       return;
     }
 
     this.spawnPickup('xp_gem', x, y, 3);
-    if (Math.random() < 0.45) {
+    if (random() < 0.45) {
       this.spawnPickup('coin', x + 6, y - 4, 2);
     }
 
-    const roll = Math.random();
+    const roll = random();
     if (roll < 0.07) {
-      const pRoll = Math.random();
+      const pRoll = random();
       const powerKind =
         pRoll < 0.34
           ? 'magnet'

@@ -143,12 +143,33 @@ export const PORTAL_CONFIG = {
 export const DRAFT_CONFIG = {
   manualSpinCost: 40,
   rerollCost: 15,
+  returnsCacheCost: 15,
   baseXpToLevel: 45,
   xpStepPerLevel: 26,
   choicesCount: 3,
 };
 
 export const STARTING_CREDITS = 30;
+
+export const STARTER_SIDEGRADES = {
+  reinforced_grip: {
+    name: 'Reinforced Grip',
+    description: '+20% knockback, −10% movement speed',
+    knockbackMult: 1.2,
+    moveSpeedMult: 0.9,
+  },
+  quick_scan: {
+    name: 'Quick Scan',
+    description: '12% shorter attack cooldown, −12% damage',
+    cooldownMult: 0.88,
+    damageMult: 0.88,
+  },
+};
+
+export const SHIFT_MODIFIERS = {
+  lean_shift: { name: 'Lean Shift', description: 'Start with 15 less maximum HP', maxHpPenalty: 15 },
+  graveyard_shift: { name: 'Graveyard Shift', description: 'Stronger threats arrive earlier', threatLeadSec: 12 },
+};
 
 export const AUDIO_DEFAULTS = {
   bgmVolume: 0.72,

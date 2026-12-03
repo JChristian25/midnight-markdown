@@ -115,7 +115,7 @@ export class CutsceneDirector {
     s._spawnFlare(sx, sy, 0xe0f2fe, 74);
     s._addLightFlash?.(sx, sy, 175, 190);
     s.sfx.playFluorescentPop(sx, s.player?.x ?? SPAWN_PLAZA_CENTER.x);
-    s.cameras?.main?.flash?.(95, 205, 232, 255, false);
+    if (!s.reduceFlash) s.cameras?.main?.flash?.(95, 205, 232, 255, false);
   }
 
   spawnIntroStarterEnemies() {
@@ -123,13 +123,16 @@ export class CutsceneDirector {
     const px = SPAWN_PLAZA_CENTER.x;
     const py = SPAWN_PLAZA_CENTER.y;
     const diff = s._getDifficultyParams();
-    const angles = [-0.65, 0.38, 1.55, 2.85, 4.15];
+    const angles = [2.85];
     for (let i = 0; i < angles.length; i += 1) {
       const ang = angles[i];
       const dist = 220 + (i % 2) * 42;
       const candX = px + Math.cos(ang) * dist;
       const candY = py + Math.sin(ang) * dist;
-      const openPt = findNearestOpenPoint(s.loadedChunks, candX, candY, 18);
+      let openPt = findNearestOpenPoint(s.loadedChunks, candX, candY, 18);
+      if (s.checkoutEncounter.reservesOpeningSpawn(openPt.x, openPt.y, 18)) {
+        openPt = findNearestOpenPoint(s.loadedChunks, 2 * px - candX, candY, 18);
+      }
       s._spawnEnemy('expired_can', openPt.x, openPt.y, diff);
     }
   }
@@ -301,7 +304,7 @@ export class CutsceneDirector {
         s._introOutageTriggered = true;
         s.bgm.triggerPowerOutage();
         s.sfx.playPowerOutage();
-        s.cameras?.main?.shake?.(340, 0.0072);
+        if (!s.reducedCameraMotion?.matches) s.cameras?.main?.shake?.(340, 0.0072);
         this.emitIntroBeat('outage', {
           phase: 'outage',
           camLabel: 'CAM-04 // PUREGOLD AISLE 13',
@@ -320,7 +323,8 @@ export class CutsceneDirector {
       }
 
       const ft = indoorT - shoppingEnd;
-      if (ft < 150) s.darknessAlpha = 0.72;
+      if (s.reduceFlash) s.darknessAlpha = Math.min(0.96, ft / 550);
+      else if (ft < 150) s.darknessAlpha = 0.72;
       else if (ft < 260) s.darknessAlpha = 0.12;
       else if (ft < 470) s.darknessAlpha = 0.88;
       else if (ft < 590) s.darknessAlpha = 0.18;
@@ -329,7 +333,8 @@ export class CutsceneDirector {
       else if (ft < 1180) s.darknessAlpha = 0.92;
       else s.darknessAlpha = 0.96;
 
-      if (s._introSparkIdx === 0 && ft >= 210) {
+      if (s.reduceFlash) s._introSparkIdx = 3;
+      else if (s._introSparkIdx === 0 && ft >= 210) {
         s._introSparkIdx = 1;
         this.spawnIntroElectricalSpark(-105, -72);
       } else if (s._introSparkIdx === 1 && ft >= 620) {
@@ -404,7 +409,7 @@ export class CutsceneDirector {
         s._introFlashlightTriggered = true;
         s.sfx.playFlashlightClick();
         s.flashlightOn = true;
-        s.cameras?.main?.flash?.(110, 255, 246, 210, false);
+        if (!s.reduceFlash) s.cameras?.main?.flash?.(110, 255, 246, 210, false);
         s._addLightFlash?.(s.player.x, s.player.y, 170, 210);
       }
       if (!s._introEnemiesSpawned) {
@@ -422,7 +427,7 @@ export class CutsceneDirector {
 
       if (!s._introRevealSpotted && sweepP >= 0.34) {
         s._introRevealSpotted = true;
-        s.cameras?.main?.shake?.(180, 0.0055);
+        if (!s.reducedCameraMotion?.matches) s.cameras?.main?.shake?.(180, 0.0055);
         s.sfx.playEnemyHit('expired_can', s.player.x + 180, s.player.x);
         this.setIntroSpeech('!', true);
         this.emitIntroBeat('reveal', {
@@ -606,8 +611,10 @@ export class CutsceneDirector {
 
     s.invulnTimerMs = Math.max(s.invulnTimerMs, 3600);
     s.sfx.playTimeDistortion();
-    s.cameras?.main?.zoomTo?.(CAMERA_CONFIG.combatZoom + 0.14, 820, 'Sine.easeInOut', true);
-    s.cameras?.main?.shake?.(260, 0.0045);
+    if (!s.reducedCameraMotion?.matches) {
+      s.cameras?.main?.zoomTo?.(CAMERA_CONFIG.combatZoom + 0.14, 820, 'Sine.easeInOut', true);
+      if (!s.reducedCameraMotion?.matches) s.cameras?.main?.shake?.(260, 0.0045);
+    }
     s._flashlightFlickerMs = 900;
 
     const loopNum = s.timeLoopCount + 1;
@@ -651,8 +658,8 @@ export class CutsceneDirector {
 
     for (const enemy of s._getLivingEnemies()) {
       s._spawnSparks(enemy.x, enemy.y, 0x94a3b8, 3);
-      const randAng = Math.random() * Math.PI * 2;
-      const randDist = 245 + Math.random() * 255;
+      const randAng = (s.runRandom?.('anomaly_placements') ?? Math.random()) * Math.PI * 2;
+      const randDist = 245 + (s.runRandom?.('anomaly_placements') ?? Math.random()) * 255;
       const openPt = findNearestOpenPoint(
         s.loadedChunks,
         px + Math.cos(randAng) * randDist,
@@ -674,8 +681,8 @@ export class CutsceneDirector {
     }
 
     if (s.activeBoss?.active && !s.activeBoss.isDead) {
-      const bAng = Math.random() * Math.PI * 2;
-      const bDist = 315 + Math.random() * 115;
+      const bAng = (s.runRandom?.('anomaly_placements') ?? Math.random()) * Math.PI * 2;
+      const bDist = 315 + (s.runRandom?.('anomaly_placements') ?? Math.random()) * 115;
       const bPt = findNearestOpenPoint(
         s.loadedChunks,
         px + Math.cos(bAng) * bDist,
@@ -691,20 +698,19 @@ export class CutsceneDirector {
     }
 
     if (s.supplyChests.length === 0) {
-      const cAng = Math.random() * Math.PI * 2;
-      const cDist = 185 + Math.random() * 175;
-      s._spawnSupplyChest(px + Math.cos(cAng) * cDist, py + Math.sin(cAng) * cDist, Math.random() < 0.45);
+      const cAng = (s.runRandom?.('anomaly_placements') ?? Math.random()) * Math.PI * 2;
+      const cDist = 185 + (s.runRandom?.('anomaly_placements') ?? Math.random()) * 175;
+      s._spawnSupplyChest(px + Math.cos(cAng) * cDist, py + Math.sin(cAng) * cDist, (s.runRandom?.('loot') ?? Math.random()) < 0.45);
     } else {
       for (const chest of s.supplyChests) {
         if (!chest.active) continue;
-        const cAng = Math.random() * Math.PI * 2;
-        const cDist = 175 + Math.random() * 195;
-        const openPt = findNearestOpenPoint(
-          s.loadedChunks,
+        const cAng = (s.runRandom?.('anomaly_placements') ?? Math.random()) * Math.PI * 2;
+        const cDist = 175 + (s.runRandom?.('anomaly_placements') ?? Math.random()) * 195;
+        const openPt = s.worldStreamer.findSupplyChestPoint(
           px + Math.cos(cAng) * cDist,
-          py + Math.sin(cAng) * cDist,
-          20
+          py + Math.sin(cAng) * cDist
         );
+        if (!openPt) continue;
         chest.x = openPt.x;
         chest.y = openPt.y;
         chest.baseY = openPt.y;
@@ -745,9 +751,11 @@ export class CutsceneDirector {
         s._timeAnomalyFrozen = false;
         this.disperseWorldElementsRandomly();
         s.physics.world.resume();
-        s.cameras?.main?.flash?.(230, 226, 218, 198, false);
-        s.cameras?.main?.shake?.(320, 0.0075);
-        s.cameras?.main?.zoomTo?.(CAMERA_CONFIG.combatZoom, 720, 'Sine.easeOut', true);
+        if (!s.reducedCameraMotion?.matches) {
+          if (!s.reduceFlash) s.cameras?.main?.flash?.(230, 226, 218, 198, false);
+          s.cameras?.main?.shake?.(320, 0.0075);
+          s.cameras?.main?.zoomTo?.(CAMERA_CONFIG.combatZoom, 720, 'Sine.easeOut', true);
+        }
       }
       const rampP = Math.min(1, (t - freezeEnd) / Math.max(1, totalMs - freezeEnd));
       s._timeAnomalyTimeScale = 0.2 + 0.8 * Math.pow(rampP, 1.35);
@@ -779,11 +787,11 @@ export class CutsceneDirector {
 
     if (s._flashlightFlickerMs > 0) {
       s._flashlightFlickerMs = Math.max(0, s._flashlightFlickerMs - deltaMs);
-      s._flashlightFlickerDim = Math.sin(s.lightPhaseSec * 48) > 0 ? 0.32 : 0.88;
+      s._flashlightFlickerDim = s.reduceFlash ? 1 : Math.sin(s.lightPhaseSec * 48) > 0 ? 0.32 : 0.88;
       if (s._flashlightFlickerMs === 0) {
         s._flashlightFlickerDim = 1;
       }
-    } else if (s.eerieLevel >= 1 && Math.random() < 0.00022 * s.eerieLevel * deltaMs) {
+    } else if (!s.reduceFlash && s.eerieLevel >= 1 && Math.random() < 0.00022 * s.eerieLevel * deltaMs) {
       s._flashlightFlickerMs = 150 + Math.random() * 190;
     }
 

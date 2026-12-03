@@ -93,7 +93,7 @@ export class WeaponSystem {
       maxTtlMs: 320,
     });
     s.sfx.playFlareDash(px, px);
-    s.cameras?.main?.shake?.(85, 0.003);
+    if (!s.reducedCameraMotion?.matches) s.cameras?.main?.shake?.(85, 0.003);
 
     for (const enemy of s._getLivingEnemies()) {
       const ex = enemy.x - px;
@@ -880,7 +880,9 @@ export class WeaponSystem {
     }
 
     s.sfx.playCanExplosion(x, s.player?.x);
-    s.cameras?.main?.shake?.(isCluster ? 55 : isTier3 ? 140 : 100, isCluster ? 0.0022 : isTier3 ? 0.005 : 0.0038);
+    if (!s.reducedCameraMotion?.matches) {
+      s.cameras?.main?.shake?.(isCluster ? 55 : isTier3 ? 140 : 100, isCluster ? 0.0022 : isTier3 ? 0.005 : 0.0038);
+    }
     s.activeRingCues.push({
       x,
       y,
@@ -926,7 +928,7 @@ export class WeaponSystem {
       const count = isTier3 ? 5 : def.clusterCount || 3;
       const clusterDmg = Math.max(1, Math.round(dmg * (def.clusterDamageRatio || 0.55)));
       const clusterRadius = Math.round((def.clusterSplashRadius || 58) * (isTier3 ? 1.2 : 1));
-      const baseAngle = Math.random() * Math.PI * 2;
+      const baseAngle = (s.runRandom?.('attacks') ?? Math.random()) * Math.PI * 2;
       const texKey = s.textures?.exists?.('soup_can_bomb') ? 'soup_can_bomb' : 'price_tag';
 
       for (let i = 0; i < count; i += 1) {

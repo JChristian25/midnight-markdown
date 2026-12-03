@@ -28,6 +28,26 @@ export class LightingRenderer {
     this._lastCamW = 0;
     this._lastCamH = 0;
     this._lastRenderKey = '';
+    this._lastDrawnObstacles = null;
+    this._lightObstacleSource = null;
+    this._fixedLightPolygons = new WeakMap();
+  }
+
+  getFixedLightPolygon(light, obstacles, revealDepthPx, arcSteps) {
+    // The streamer replaces the obstacle array whenever the loaded geometry changes.
+    if (obstacles !== this._lightObstacleSource) {
+      this._lightObstacleSource = obstacles;
+      this._fixedLightPolygons = new WeakMap();
+    }
+    let polygon = this._fixedLightPolygons.get(light);
+    if (!polygon) {
+      polygon = computeRaycastCircle(light.x, light.y, light.radius, obstacles, {
+        revealDepthPx,
+        arcSteps,
+      });
+      this._fixedLightPolygons.set(light, polygon);
+    }
+    return polygon;
   }
 
   _computeMaskSize(camW, camH) {
@@ -192,20 +212,57 @@ export class LightingRenderer {
       }
     }
 
-    if (!s.flashlightOn || (s._flashlightFlickerDim ?? 1) < 0.45) {
-      return false;
-    }
+    return this.isPointInAimedBeam(tx, ty);
+  }
 
+  get aimedBeamActive() {
+    const s = this.scene;
+    return s.flashlightOn && (s._flashlightFlickerDim ?? 1) >= 0.45;
+  }
+
+  isPointInAimedBeam(tx, ty) {
+    const s = this.scene;
+    if (!s.player || !this.aimedBeamActive) return false;
     return isPointIlluminatedByCone(
-      px,
-      py,
+      s.player.x,
+      s.player.y,
       s.aimAngle,
       FLASHLIGHT_CONFIG.halfConeRad,
       FLASHLIGHT_CONFIG.coneWorldReach,
       tx,
       ty,
-      obstacles
+      s._activeObstacles
     );
+  }
+
+  renderCheckoutBeam(ctx, tintCtx, px, py, toSX, toSY, scale, tintStrength) {
+    if (!this.aimedBeamActive) return;
+    const s = this.scene;
+    const { halfConeRad: half, coneWorldReach: reach } = FLASHLIGHT_CONFIG;
+    const dim = s._flashlightFlickerDim ?? 1;
+    const fringe = computeRaycastCone(px, py, s.aimAngle, half + 0.025, reach + 6,
+      s._activeObstacles, { revealDepthPx: 4, arcSteps: 36 });
+    const core = computeRaycastCone(px, py, s.aimAngle, half, reach,
+      s._activeObstacles, { revealDepthPx: 0, arcSteps: 48 });
+
+    if (this.traceRaycastPoly(ctx, fringe, toSX, toSY)) {
+      ctx.fillStyle = `rgba(0, 0, 0, ${0.16 * dim})`;
+      ctx.fill();
+    }
+    if (this.traceRaycastPoly(ctx, core, toSX, toSY)) {
+      const x = toSX(px);
+      const y = toSY(py);
+      const gradient = ctx.createRadialGradient(x, y, 0, x, y, reach * scale);
+      gradient.addColorStop(0, `rgba(0, 0, 0, ${0.96 * dim})`);
+      gradient.addColorStop(0.68, `rgba(0, 0, 0, ${0.91 * dim})`);
+      gradient.addColorStop(1, `rgba(0, 0, 0, ${0.67 * dim})`);
+      ctx.fillStyle = gradient;
+      ctx.fill();
+    }
+    if (tintCtx && this.traceRaycastPoly(tintCtx, core, toSX, toSY)) {
+      tintCtx.fillStyle = `rgba(255, 235, 194, ${0.12 * tintStrength * dim})`;
+      tintCtx.fill();
+    }
   }
 
   traceRaycastPoly(ctx, poly, toSX, toSY, includeOrigin = true) {
@@ -300,6 +357,9 @@ export class LightingRenderer {
       Math.round((s.aimAngle || 0) * 67),
       Math.round(s.darknessAlpha * 100),
       s.flashlightOn ? 1 : 0,
+      s.checkoutEncounter.stalker ? (this.aimedBeamActive ? 2 : 1) : 0,
+      s.checkoutEncounter.checkoutPowered ? 1 : 0,
+      s.reduceFlash ? 1 : 0,
       Math.round((s.eerieLevel || 0) * 100),
       pulseStep,
       flickerStep,
@@ -311,13 +371,17 @@ export class LightingRenderer {
       s.worldObstacles?.length ?? 0,
     ].join('|');
 
-    if (s.lightFlashes.length === 0 && renderKey === this._lastRenderKey) {
+    if (s.lightFlashes.length === 0 && renderKey === this._lastRenderKey &&
+        s._activeObstacles === this._lastDrawnObstacles) {
       return;
     }
     this._lastRenderKey = renderKey;
+    this._lastDrawnObstacles = s._activeObstacles;
     const toSX = (wx) => ((wx - viewX) / viewW) * W;
     const toSY = (wy) => ((wy - viewY) / viewH) * H;
     const scaleFactor = W / viewW;
+    const isLightVisible = (x, y, radius) =>
+      x + radius > 0 && x - radius < W && y + radius > 0 && y - radius < H;
     const tintStrength = Math.min(1, s.darknessAlpha / 0.85);
 
     ctx.globalCompositeOperation = 'source-over';
@@ -389,7 +453,9 @@ export class LightingRenderer {
     }
 
     // 2. Focused Raycasted Directional Flashlight Cone
-    if (s.flashlightOn) {
+    if (s.checkoutEncounter.stalker) {
+      this.renderCheckoutBeam(ctx, tintCtx, px, py, toSX, toSY, scaleFactor, tintStrength);
+    } else if (s.flashlightOn) {
       const coneWorldReach = FLASHLIGHT_CONFIG.coneWorldReach;
       const coneScreenReach = coneWorldReach * scaleFactor;
       const aim = s.aimAngle;
@@ -454,6 +520,19 @@ export class LightingRenderer {
       }
     }
 
+    if (s.checkoutEncounter.checkoutPowered) {
+      const { x, y, radius } = s.checkoutEncounter.layout.light;
+      const pool = computeRaycastCircle(x, y, radius, obstacles, { revealDepthPx: 0, arcSteps: 48 });
+      if (this.traceRaycastPoly(ctx, pool, toSX, toSY, false)) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.87)';
+        ctx.fill();
+      }
+      if (tintCtx && this.traceRaycastPoly(tintCtx, pool, toSX, toSY, false)) {
+        tintCtx.fillStyle = 'rgba(255, 219, 137, 0.18)';
+        tintCtx.fill();
+      }
+    }
+
     // 3. Subtle Raycasted Emergency Exit & Aisle Accent Lights + Rack Lights
     const maxEmDist = Math.hypot(viewW, viewH) * 0.65;
     for (const entry of s.loadedChunks.values()) {
@@ -464,14 +543,12 @@ export class LightingRenderer {
         ) {
           continue;
         }
-        const pulse = 0.8 + 0.2 * Math.sin(s.lightPhaseSec * 2.5 + em.phase);
-        const emPoly = computeRaycastCircle(em.x, em.y, em.radius, obstacles, {
-          revealDepthPx: 5,
-          arcSteps: 20,
-        });
         const esx = toSX(em.x);
         const esy = toSY(em.y);
         const esr = em.radius * scaleFactor;
+        if (!isLightVisible(esx, esy, esr)) continue;
+        const pulse = s.reduceFlash ? 0.8 : 0.8 + 0.2 * Math.sin(s.lightPhaseSec * 2.5 + em.phase);
+        const emPoly = this.getFixedLightPolygon(em, obstacles, 5, 20);
 
         ctx.save();
         if (this.traceRaycastPoly(ctx, emPoly, toSX, toSY, false)) {
@@ -512,15 +589,17 @@ export class LightingRenderer {
         ) {
           continue;
         }
-        const wave = Math.sin(s.lightPhaseSec * (rl.erratic ? 7.4 : 2.1) + rl.phase);
-        const unstableDrop =
-          rl.erratic && (s.eerieLevel >= 1 || wave < -0.82) && Math.sin(s.lightPhaseSec * 23 + rl.phase) > 0.72
-            ? 0.35
-            : 1;
-        const flick = (0.78 + 0.22 * wave) * unstableDrop;
         const rsx = toSX(rl.x);
         const rsy = toSY(rl.y);
         const rsr = rl.radius * scaleFactor;
+        if (!isLightVisible(rsx, rsy, rsr)) continue;
+        const wave = s.reduceFlash ? 0 : Math.sin(s.lightPhaseSec * (rl.erratic ? 7.4 : 2.1) + rl.phase);
+        const unstableDrop =
+          !s.reduceFlash && rl.erratic && (s.eerieLevel >= 1 || wave < -0.82) &&
+          Math.sin(s.lightPhaseSec * 23 + rl.phase) > 0.72
+            ? 0.35
+            : 1;
+        const flick = (0.78 + 0.22 * wave) * unstableDrop;
 
         const rGrad = ctx.createRadialGradient(rsx, rsy, 2, rsx, rsy, rsr);
         rGrad.addColorStop(0, `rgba(0, 0, 0, ${0.34 * flick})`);
@@ -561,6 +640,7 @@ export class LightingRenderer {
       const csx = toSX(chest.x);
       const csy = toSY(chest.y);
       const csr = (chest.isJackpot ? 88 : 70) * scaleFactor;
+      if (!isLightVisible(csx, csy, csr)) continue;
       const cGrad = ctx.createRadialGradient(csx, csy, 3, csx, csy, csr);
       cGrad.addColorStop(0, `rgba(0, 0, 0, ${0.58 * pulse})`);
       cGrad.addColorStop(0.55, `rgba(0, 0, 0, ${0.24 * pulse})`);
@@ -660,11 +740,9 @@ export class LightingRenderer {
       const fx = toSX(flash.x);
       const fy = toSY(flash.y);
       const fr = Math.max(12, flash.radius * scaleFactor);
-      const ratio = Math.max(0, flash.ttlMs / flash.maxTtlMs);
-      const flashPoly = computeRaycastCircle(flash.x, flash.y, flash.radius, obstacles, {
-        revealDepthPx: 6,
-        arcSteps: 18,
-      });
+      if (!isLightVisible(fx, fy, fr)) continue;
+      const ratio = Math.max(0, flash.ttlMs / flash.maxTtlMs) * (s.reduceFlash ? 0.35 : 1);
+      const flashPoly = this.getFixedLightPolygon(flash, obstacles, 6, 18);
 
       ctx.save();
       if (this.traceRaycastPoly(ctx, flashPoly, toSX, toSY, false)) {

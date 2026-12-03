@@ -739,6 +739,38 @@ export function ensureTextures(scene) {
     g.fillRect(15, 14, 4, 1.5);
   });
 
+  // Matching canvas sizes let the checkout mannequin hold an exact gait pose.
+  for (const [key, lifted] of [
+    ['enemy_checkout_stalker_stride', true],
+    ['enemy_checkout_stalker_step', false],
+  ]) {
+    makeTexture(scene, key, 34, 34, (g) => {
+      const footX = lifted ? 6 : 19;
+      const footY = lifted ? 22 : 25;
+      g.fillStyle(0x111620, 0.45);
+      g.fillEllipse(17, 28, 27, 9);
+
+      g.lineStyle(5, 0x5d5b65, 1);
+      g.lineBetween(18, 21, 24, 30);
+      g.lineBetween(14, 21, footX + 3, footY + 2);
+      g.fillStyle(0xe2d6bd, 1);
+      g.fillRoundedRect(21, 28, 9, 4, 2);
+      g.fillRoundedRect(footX, footY, 9, 4, 2);
+
+      g.lineStyle(4, 0x8b8278, 1);
+      g.lineBetween(18, 14, 26, 19);
+      g.lineBetween(11, 15, 5, 20);
+      g.fillStyle(0xf1e6d0, 1);
+      g.fillEllipse(lifted ? 15 : 18, 17, 15, 14);
+      g.fillCircle(lifted ? 12 : 16, 10, 6);
+      g.fillCircle(5, 20, 2);
+      g.fillCircle(26, 19, 2);
+      g.fillStyle(0x22232b, 1);
+      g.fillCircle(lifted ? 10 : 14, 10, 1.4);
+      g.fillCircle(lifted ? 14 : 18, 10, 1.4);
+    });
+  }
+
   makeTexture(scene, 'enemy_spill_spitter', 34, 34, (g) => {
     g.fillStyle(0x14532d, 1);
     g.fillRoundedRect(5, 7, 24, 22, 6);

@@ -14,6 +14,7 @@ import {
   getNextMilestoneSec,
 } from '../config/catalog.js';
 import { EVENTS } from '../state/events.js';
+import { createRunRandom } from '../state/runRandom.js';
 import { BgmManager } from './bgm.js';
 import { findNearestOpenPoint } from './infiniteWorld.js';
 import { SfxManager } from './sfx.js';
@@ -29,6 +30,8 @@ import {
   applyFillFlash,
   clearSpriteTint,
 } from './arena/constants.js';
+import { CheckoutEncounter } from './arena/checkoutEncounter.js';
+import { DepartmentSystem } from './arena/departmentSystem.js';
 import { CutsceneDirector } from './arena/cutsceneDirector.js';
 import { EnemySystem } from './arena/enemySystem.js';
 import { LightingRenderer } from './arena/lightingRenderer.js';
@@ -36,6 +39,7 @@ import { PickupSystem } from './arena/pickupSystem.js';
 import { VfxSystem } from './arena/vfxSystem.js';
 import { WeaponSystem } from './arena/weaponSystem.js';
 import { WorldStreamer } from './arena/worldStreamer.js';
+import { WorkOrderSystem } from './arena/workOrderSystem.js';
 
 /**
  * Main Phaser 4 Infinite Supermarket Arena scene for Midnight Markdown.
@@ -207,6 +211,14 @@ export class ArenaScene extends Phaser.Scene {
     this.vfxSystem = new VfxSystem(this);
     this.weaponSystem = new WeaponSystem(this);
     this.enemySystem = new EnemySystem(this);
+    this.checkoutEncounter = new CheckoutEncounter(this);
+    this.departmentSystem = new DepartmentSystem(this);
+    this.workOrderSystem = new WorkOrderSystem(this);
+    this.runRandomStreams = new Map();
+    this.cameraLead = { x: 0, y: 0 };
+    const systemMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const scene = this;
+    this.reducedCameraMotion = { get matches() { return Boolean(systemMotion?.matches || scene.runState?.reduceMotion); } };
     this.pickupSystem = new PickupSystem(this);
   }
 
@@ -317,9 +329,13 @@ export class ArenaScene extends Phaser.Scene {
         a: KeyCodes.A,
         s: KeyCodes.S,
         d: KeyCodes.D,
-      });
+      }, false);
       this.input.keyboard.on?.('keydown', () => this.unlockAudio());
-      this.input.keyboard.on?.('keydown-SPACE', () => {
+      this.input.keyboard.on?.('keydown-E', (event) => {
+        if (!event?.repeat && !event?.target?.closest?.('input, textarea, select, [contenteditable]')) this.interactWithFixture();
+      });
+      this.input.keyboard.on?.('keydown-SPACE', (event) => {
+        if (event?.target?.closest?.('button, a, input, select, textarea, [contenteditable]')) return;
         if (this.introActive && !this.isPaused) {
           this._completeIntro(true);
         } else if (this.combatActive && !this.isPaused && this._postIntroSpaceGuardMs <= 0) {
@@ -331,7 +347,8 @@ export class ArenaScene extends Phaser.Scene {
           this.triggerDashFlare?.();
         }
       });
-      this.input.keyboard.on?.('keydown-ENTER', () => {
+      this.input.keyboard.on?.('keydown-ENTER', (event) => {
+        if (event?.target?.closest?.('button, a, input, select, textarea, [contenteditable]')) return;
         if (this.introActive && !this.isPaused) this._completeIntro(true);
       });
     } else {
@@ -391,6 +408,30 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
+  get reduceFlash() { return Boolean(this.runState?.reduceFlash); }
+
+  runRandom(purpose) {
+    const key = `${this.floorNumber}:${purpose}`;
+    if (!this.runRandomStreams.has(key)) {
+      this.runRandomStreams.set(key, createRunRandom(this.runSeed, this.floorNumber, purpose));
+    }
+    return this.runRandomStreams.get(key)();
+  }
+
+  interactWithFixture() {
+    if (this.runState && this.runState.phase !== 'combat') return false;
+    return this.departmentSystem.interact() || this.workOrderSystem.interact() || this.checkoutEncounter.togglePower();
+  }
+
+  setGamepadAim(x, y) {
+    if (Math.hypot(x, y) > 0.2) {
+      this.gamepadAimAngle = Math.atan2(y, x);
+      this._aimMode = 'gamepad';
+    } else if (this._aimMode === 'gamepad') {
+      this._aimMode = 'keyboard';
+    }
+  }
+
   setVirtualInput(input = {}) {
     const mx = Number(input?.moveX) || 0;
     const my = Number(input?.moveY) || 0;
@@ -398,7 +439,7 @@ export class ArenaScene extends Phaser.Scene {
     this.virtualInput.moveY = Math.max(-1, Math.min(1, my));
     if (this.virtualInput.moveX !== 0 || this.virtualInput.moveY !== 0) {
       this._lastTouchInputAt = Date.now();
-      this._aimMode = 'keyboard';
+      if (this._aimMode !== 'gamepad') this._aimMode = 'keyboard';
     }
   }
 
@@ -558,12 +599,29 @@ export class ArenaScene extends Phaser.Scene {
         CAMERA_CONFIG.followLerp
       );
     }
+    this.cameraLead.x = this.cameraLead.y = 0;
+    cam.setFollowOffset?.(0, 0);
     const targetZoom = this._getResponsiveZoom(CAMERA_CONFIG.combatZoom);
-    if (cam.zoomTo) {
+    if (cam.zoomTo && !this.reducedCameraMotion?.matches) {
       cam.zoomTo(targetZoom, 260, 'Sine.easeOut', true);
     } else {
       cam.setZoom?.(targetZoom);
     }
+  }
+
+  _updateCombatFraming(deltaMs) {
+    const cam = this.cameras?.main;
+    const velocity = this.player?.body?.velocity;
+    if (!cam || !velocity) return;
+    const reduced = this.reducedCameraMotion?.matches;
+    const length = Math.hypot(velocity.x, velocity.y);
+    const reach = cam.height > cam.width ? 20 : 40;
+    const lead = reduced || this.dashActiveMs > 0 || length < 10 ? 0 : reach / Math.max(192, length);
+    const lerp = reduced ? 1 : 1 - Math.exp(-deltaMs / 220);
+    this.cameraLead.x += (velocity.x * lead - this.cameraLead.x) * lerp;
+    this.cameraLead.y += (velocity.y * lead - this.cameraLead.y) * lerp;
+    cam.setFollowOffset?.(-this.cameraLead.x, -this.cameraLead.y);
+    this.worldStreamer.updateCheckoutDepth(this.cameraLead.x, this.cameraLead.y);
   }
 
   // --- EventBus Lifecycle ---
@@ -604,6 +662,8 @@ export class ArenaScene extends Phaser.Scene {
       this.sfx.playUi(payload?.kind, payload);
     });
     bind(EVENTS.DASH_FLARE_REQUESTED, () => this.triggerDashFlare());
+    bind(EVENTS.FLOOR_ROUTE_CHOSEN, ({ floorId }) => this.departmentSystem.chooseRoute(floorId));
+    bind(EVENTS.WORLD_INTERACTION_REQUESTED, () => this.interactWithFixture());
     bind(EVENTS.VIRTUAL_INPUT, (payload) => this.setVirtualInput(payload));
     bind(EVENTS.WEAPON_EVOLVED, (payload) => this._handleWeaponEvolved(payload));
   }
@@ -616,6 +676,9 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   _clearCombatEntities() {
+    this.checkoutEncounter.end();
+    this.departmentSystem.clear();
+    this.workOrderSystem.clear();
     for (const group of [
       this.enemies,
       this.bossGroup,
@@ -836,6 +899,7 @@ export class ArenaScene extends Phaser.Scene {
     this.runSeed =
       payload?.seed ??
       ((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0 || 1);
+    this.runRandomStreams.clear();
     this.floorId = STORE_FLOORS[payload?.floorId] ? payload.floorId : 'main_market';
     this.floorNumber = 1;
     this.floorSeed = this.runSeed;
@@ -844,7 +908,7 @@ export class ArenaScene extends Phaser.Scene {
     this.waveNumber = 1;
     this.waveTimeRemaining = 0;
     this.tickEmitAccumMs = 0;
-    this.spawnTimerMs = 400;
+    this.spawnTimerMs = 4000;
     this.invulnTimerMs = 0;
     this.playerHitFlashMs = 0;
     this.playerChillMs = 0;
@@ -879,6 +943,7 @@ export class ArenaScene extends Phaser.Scene {
     }
 
     this._rebuildWorldAtSpawn(this.floorId, 1, this.runSeed);
+    this.checkoutEncounter.startRun(this.loadedChunks.get('0,0')?.chunk.checkout);
     this.input?.keyboard?.resetKeys?.();
 
     this.introActive = true;
@@ -1184,6 +1249,9 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   _handleRunEnded(payload = {}) {
+    this.checkoutEncounter.end();
+    this.departmentSystem.clear();
+    this.workOrderSystem.clear();
     this.cutsceneDirector.resetAtmosphereState();
     this.introActive = false;
     this._destroyIntroSpeech();
@@ -1192,8 +1260,8 @@ export class ArenaScene extends Phaser.Scene {
     this.flashlightOn = false;
     const cam = this.cameras?.main;
     if (payload?.outcome === 'gameover') {
-      cam?.flash?.(360, 185, 28, 28, true);
-      cam?.shake?.(420, 0.015);
+      if (!this.reduceFlash) cam?.flash?.(360, 185, 28, 28, true);
+      if (!this.reducedCameraMotion.matches) cam?.shake?.(420, 0.015);
       const baseZoom = this._getResponsiveZoom(CAMERA_CONFIG.combatZoom);
       if (cam?.zoomTo) {
         cam.zoomTo(baseZoom * 1.18, 920, 'Cubic.easeOut', true);
@@ -1334,7 +1402,7 @@ export class ArenaScene extends Phaser.Scene {
       maxTtlMs: 380,
     });
     this._spawnFloatingText(px, py - 32, `RELIC: ${title}!`, '#facc15');
-    this.cameras?.main?.flash?.(160, 250, 204, 21, false);
+    if (!this.reduceFlash) this.cameras?.main?.flash?.(160, 250, 204, 21, false);
     this.bus?.emit(EVENTS.ALERT_TOAST, {
       id: `evo_${payload?.weaponId || 'relic'}`,
       title: 'TIER 3 RELIC FORGED',
@@ -1355,7 +1423,7 @@ export class ArenaScene extends Phaser.Scene {
     const chance =
       COMBO_CONFIG.baseCritChance +
       (this.feverTimerMs > 0 ? COMBO_CONFIG.feverCritBonus : 0);
-    if (Math.random() < chance) {
+    if (this.runRandom('attacks') < chance) {
       return {
         damage: Math.max(1, Math.round(baseDmg * COMBO_CONFIG.critMultiplier)),
         isCrit: true,
@@ -1458,8 +1526,8 @@ export class ArenaScene extends Phaser.Scene {
         ttlMs: 920,
       });
     }
-    this.cameras?.main?.flash?.(150, 250, 204, 21, false);
-    this.cameras?.main?.shake?.(140, 0.004);
+    if (!this.reduceFlash) this.cameras?.main?.flash?.(150, 250, 204, 21, false);
+    if (!this.reducedCameraMotion.matches) this.cameras?.main?.shake?.(140, 0.004);
     this.sfx.playFeverStart?.();
     this.pickupSystem?.triggerMagnetVacuum?.();
     this.bus?.emit(EVENTS.FEVER_TRIGGERED, {
@@ -1632,8 +1700,14 @@ export class ArenaScene extends Phaser.Scene {
     this._updatePlayerMovement(deltaMs);
     this._updateAimAngle(deltaMs);
     this._updateChunkStreaming(false);
-    this._updateSpawning(deltaMs);
+    this._updateCombatFraming(deltaMs);
+    if (this.checkoutEncounter.updateCircuits(deltaMs)) return;
+    this.checkoutEncounter.update(deltaMs);
+    this.departmentSystem.update(deltaMs);
+    if (!this.combatActive || this.isPaused) return;
+    this.workOrderSystem.update(deltaMs);
     this._updateMilestoneBosses(deltaMs);
+    this._updateSpawning(deltaMs);
     this._updatePortalLifecycle(dtSec, deltaMs);
     this._updateSupplyChests(dtSec, deltaMs);
     this._updateTimeLoopAndEerie(dtSec);
@@ -1647,8 +1721,10 @@ export class ArenaScene extends Phaser.Scene {
     this._updateProjectiles(deltaMs);
     this._updateBossProjectiles(deltaMs);
     this._updateEnemyProjectiles(deltaMs);
+    this.checkoutEncounter.checkActive();
     this._updateEnemies(deltaMs);
     this._updateActiveBoss(deltaMs);
+    this.checkoutEncounter.checkActive();
     this.pickupSystem?.updatePickups?.(deltaMs);
 
     if (this._pickupPitchResetMs > 0) {
@@ -1677,7 +1753,7 @@ export class ArenaScene extends Phaser.Scene {
       }
     }
 
-    if (this.comboCount > 0) {
+    if (this.comboCount > 0 && !this.shouldHoldCombo()) {
       this.comboDecayMs = Math.max(0, this.comboDecayMs - deltaMs);
       if (this.comboDecayMs === 0) {
         this.comboCount = 0;
@@ -1719,8 +1795,18 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
+  shouldHoldCombo() {
+    if (!this.enemySystem.getSpawnWindow().lull || this.activeBoss?.active) return false;
+    const { x, y } = this.player;
+    return !this._getLivingEnemies().some((enemy) => Math.hypot(enemy.x - x, enemy.y - y) <= 580);
+  }
+
   _updateAimAngle(deltaMs) {
     if (!this.player) return;
+    if (this._aimMode === 'gamepad') {
+      this.aimAngle = this.gamepadAimAngle;
+      return;
+    }
     if (this._aimMode === 'mouse') {
       const pointer = this.input?.activePointer;
       if (pointer) {
@@ -1868,10 +1954,11 @@ export class ArenaScene extends Phaser.Scene {
     if (vx === 0 && vy === 0 && (this.virtualInput.moveX !== 0 || this.virtualInput.moveY !== 0)) {
       vx = this.virtualInput.moveX;
       vy = this.virtualInput.moveY;
-      this._aimMode = 'keyboard';
+      if (this._aimMode !== 'gamepad') this._aimMode = 'keyboard';
     }
 
-    const floorSpeedMult = STORE_FLOORS[this.floorId]?.speedMult || 1;
+    const floorSpeedMult = (STORE_FLOORS[this.floorId]?.speedMult || 1) *
+      this.departmentSystem.speedMultiplier(this.player);
     const chillMult = this.playerChillMs > 0 ? 0.68 : 1;
     const feverSpeedMult = this.feverTimerMs > 0 ? COMBO_CONFIG.feverMoveSpeedMult : 1;
 
@@ -1907,7 +1994,7 @@ export class ArenaScene extends Phaser.Scene {
 
     if (this.invulnTimerMs > 0) {
       this.invulnTimerMs = Math.max(0, this.invulnTimerMs - deltaMs);
-      this.player.setAlpha(Math.floor(this.invulnTimerMs / 65) % 2 === 0 ? 0.52 : 1.0);
+      this.player.setAlpha(!this.reduceFlash && Math.floor(this.invulnTimerMs / 65) % 2 === 0 ? 0.52 : 1.0);
     } else if (this.player.alpha !== 1) {
       this.player.setAlpha(1);
     }
@@ -1927,14 +2014,14 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
-  _applyPlayerDamage(amount) {
+  _applyPlayerDamage(amount, sourceId, sourceLabel) {
     if (!this.combatActive || this.timeAnomalyActive) return;
     const damage = Math.max(0, Math.round(amount));
     this.playerStats.hp = Math.max(0, this.playerStats.hp - damage);
     this.invulnTimerMs = PLAYER_BASE_STATS.invulnMs;
     this.playerHitFlashMs = 150;
 
-    this.cameras?.main?.shake?.(110, 0.0045);
+    if (!this.reducedCameraMotion.matches) this.cameras?.main?.shake?.(110, 0.0045);
     this.sfx.playPlayerHit();
     this._spawnFloatingText(this.player.x, this.player.y - 18, `-${damage}`, '#dc2626');
 
@@ -1942,6 +2029,8 @@ export class ArenaScene extends Phaser.Scene {
       hp: this.playerStats.hp,
       maxHp: this.playerStats.maxHp,
       damage,
+      sourceId,
+      sourceLabel,
       combatTimeElapsed: this.combatTimeElapsed,
     });
   }
@@ -1951,7 +2040,11 @@ export class ArenaScene extends Phaser.Scene {
   _clearAllChunks() { return this.worldStreamer.clearAllChunks(); }
   _destroyChunkEntry(entry) { return this.worldStreamer.destroyChunkEntry(entry); }
   _createChunkVisuals(chunk) { return this.worldStreamer.createChunkVisuals(chunk); }
-  _updateChunkStreaming(force = false) { return this.worldStreamer.updateChunkStreaming(force); }
+  _updateChunkStreaming(force = false) {
+    const changed = this.worldStreamer.updateChunkStreaming(force);
+    if (changed) this.departmentSystem.syncShutterObstacle();
+    return changed;
+  }
   _rebuildWorldAtSpawn(floorId, floorNumber, seed) { return this.worldStreamer.rebuildWorldAtSpawn(floorId, floorNumber, seed); }
   _getActiveObstacles() { return this._activeObstacles; }
   _hasLineOfSight(x1, y1, x2, y2) { return this.worldStreamer.hasLineOfSight(x1, y1, x2, y2); }
@@ -2248,7 +2341,7 @@ export class ArenaScene extends Phaser.Scene {
     this.unlockAudio();
     this._spawnIntroElectricalSpark(-90, -55);
     this._spawnIntroElectricalSpark(95, 45);
-    this.cameras?.main?.shake?.(260, 0.006);
+    if (!this.reducedCameraMotion.matches) this.cameras?.main?.shake?.(260, 0.006);
     this._flashlightFlickerMs = 520;
   }
 

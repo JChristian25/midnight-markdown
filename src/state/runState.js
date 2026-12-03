@@ -14,6 +14,8 @@ import {
   SKILLS,
   SKILL_IDS,
   SKILL_SPRITES,
+  SHIFT_MODIFIERS,
+  STARTER_SIDEGRADES,
   STARTING_CREDITS,
   STORE_FLOORS,
   STORE_FLOOR_ORDER,
@@ -33,6 +35,13 @@ import {
 } from '../config/catalog.js';
 import { getDifficultyParams } from '../game/layoutGenerator.js';
 import { EVENTS } from './events.js';
+import { createRunRandom, newRunSeed, normalizeRunSeed } from './runRandom.js';
+import {
+  createWorkOrder,
+  getWorkOrderSummary,
+  recordWorkOrderKill,
+  tickWorkOrder,
+} from './workOrders.js';
 
 const TIER2_DELTA_LABELS = {
   cart: 'Domino chain smashes',
@@ -98,10 +107,10 @@ function cloneValue(value) {
 /**
  * Returns a shuffled shallow copy of an array using Fisher-Yates.
  */
-function shuffleCopy(list) {
+function shuffleCopy(list, random) {
   const copy = [...list];
   for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(random() * (i + 1));
     const tmp = copy[i];
     copy[i] = copy[j];
     copy[j] = tmp;
@@ -148,6 +157,7 @@ function createDefaultBestiary() {
  * Builds default Checkout Roulette header text for a given draft source and player level.
  */
 function getDefaultDraftTitle(source, level) {
+  if (source === 'checkout_reward') return 'CHECKOUT ROULETTE • BREAKER BONUS';
   if (source === 'boss_jackpot') {
     return 'CHECKOUT ROULETTE • BOSS JACKPOT';
   }
@@ -172,6 +182,19 @@ export class RunState {
     this.pausedFromPhase = null;
     this.runNumber = 0;
     this.lastStarterWeaponId = 'cart';
+    this.runSeed = null;
+    this.runModifiers = [];
+    this.starterSidegrade = null;
+    this.hasSeenIntro = false;
+    this.floorRoute = null;
+    this.worldInteraction = null;
+    this.workOrder = null;
+    this.workOrdersCompleted = 0;
+    this.lastWorkOrder = null;
+    this.fatalDamageSource = null;
+    this.checkoutRewardClaimed = false;
+    this.returnsCacheOpened = false;
+    this._draftRandom = null;
     this.floorId = 'main_market';
     this.floorNumber = 1;
     this.floorName = STORE_FLOORS.main_market.name;
@@ -214,6 +237,8 @@ export class RunState {
     this.sfxVolume = AUDIO_DEFAULTS.sfxVolume;
     this.bgmVolume = AUDIO_DEFAULTS.bgmVolume;
     this.touchControlsMode = 'auto';
+    this.reduceMotion = false;
+    this.reduceFlash = false;
 
     this._loadMetaProfile();
 
@@ -303,6 +328,9 @@ export class RunState {
 
       if (typeof parsed.sfxMuted === 'boolean') this.sfxMuted = parsed.sfxMuted;
       if (typeof parsed.bgmMuted === 'boolean') this.bgmMuted = parsed.bgmMuted;
+      this.reduceMotion = parsed.reduceMotion === true;
+      this.reduceFlash = parsed.reduceFlash === true;
+      this.hasSeenIntro = parsed.hasSeenIntro === true;
       if (Number.isFinite(parsed.sfxVolume)) {
         this.sfxVolume = Math.max(0, Math.min(1, Number(parsed.sfxVolume)));
       }
@@ -338,6 +366,9 @@ export class RunState {
         sfxVolume: this.sfxVolume,
         bgmVolume: this.bgmVolume,
         touchControlsMode: this.touchControlsMode,
+        reduceMotion: this.reduceMotion,
+        reduceFlash: this.reduceFlash,
+        hasSeenIntro: this.hasSeenIntro,
       };
       window.localStorage.setItem(META_STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -350,28 +381,30 @@ export class RunState {
    */
   _getDerivedStats() {
     const perm = computePermanentModifiers(this.metaUpgrades);
+    const sidegrade = STARTER_SIDEGRADES[this.starterSidegrade];
     const expressStacks = this.buffs.express_lane || 0;
     const apronStacks = this.buffs.thick_apron || 0;
     const espressoStacks = this.buffs.overtime_espresso || 0;
     const overclockStacks = this.buffs.barcode_overclock || 0;
     const bumperStacks = this.buffs.heavy_bumper || 0;
 
-    const moveSpeed =
+    const moveSpeed = (
       PLAYER_BASE_STATS.moveSpeed +
       perm.moveSpeedBonus +
-      expressStacks * SKILLS.express_lane.moveSpeedBonus;
+      expressStacks * SKILLS.express_lane.moveSpeedBonus) * (sidegrade?.moveSpeedMult ?? 1);
     const maxHp =
       PLAYER_BASE_STATS.maxHp +
       perm.maxHpBonus +
-      apronStacks * SKILLS.thick_apron.maxHpBonus;
+      apronStacks * SKILLS.thick_apron.maxHpBonus -
+      (this.runModifiers.includes('lean_shift') ? SHIFT_MODIFIERS.lean_shift.maxHpPenalty : 0);
     const damageMultiplier =
-      perm.damageMult *
+      perm.damageMult * (sidegrade?.damageMult ?? 1) *
       (1 + overclockStacks * SKILLS.barcode_overclock.damageMultPerStack);
     const cooldownMultiplier =
-      perm.cooldownMult *
+      perm.cooldownMult * (sidegrade?.cooldownMult ?? 1) *
       Math.pow(SKILLS.overtime_espresso.cooldownMultPerStack, espressoStacks);
     const knockbackMultiplier =
-      perm.knockbackMult *
+      perm.knockbackMult * (sidegrade?.knockbackMult ?? 1) *
       (1 + bumperStacks * SKILLS.heavy_bumper.knockbackMultPerStack);
     const floorBadge = STORE_FLOORS[this.floorId]?.badgeLabel || '1F • MAIN MARKET';
 
@@ -381,7 +414,7 @@ export class RunState {
       level: this.level,
       permMods: perm,
     });
-    const difficulty = getDifficultyParams(this.combatTimeElapsed, powerProfile);
+    const difficulty = getDifficultyParams(this._threatTime(this.combatTimeElapsed), powerProfile);
 
     return {
       moveSpeed,
@@ -411,6 +444,10 @@ export class RunState {
     this._unsubs.push(
       this.bus.on(EVENTS.INTRO_COMPLETED, () => {
         if (this.phase !== 'intro') return;
+        if (!this.hasSeenIntro) {
+          this.hasSeenIntro = true;
+          this._saveMetaProfile();
+        }
         this.phase = 'combat';
         this.bus?.emit(EVENTS.START_WAVE, {
           wave: 1,
@@ -517,6 +554,8 @@ export class RunState {
         this.kills += 1;
         this.totalXpEarned += gainedXp;
 
+        recordWorkOrderKill(this.workOrder, payload);
+        this._settleWorkOrder();
         const openedDraft = this._awardXpAndCheckLevelUps(gainedXp);
         if (!openedDraft) {
           this._emitStateChanged();
@@ -599,6 +638,7 @@ export class RunState {
 
       this.bus.on(EVENTS.FLOOR_CHANGED, (payload) => {
         if (this.phase !== 'combat' && this.phase !== 'draft') return;
+        if (this.workOrder?.status === 'active') this._recordWorkOrderResult('left_behind');
 
         const fallbackIdx = this.floorNumber % STORE_FLOOR_ORDER.length;
         const nextFloorId = payload?.floorId || STORE_FLOOR_ORDER[fallbackIdx];
@@ -610,6 +650,8 @@ export class RunState {
           typeof payload?.floorNumber === 'number'
             ? payload.floorNumber
             : this.floorNumber + 1;
+        this._draftRandom = null;
+        this.workOrder = createWorkOrder(this.runSeed, this.floorId, this.floorNumber);
 
         if (!this.floorsVisited.includes(this.floorId)) {
           this.floorsVisited.push(this.floorId);
@@ -633,6 +675,9 @@ export class RunState {
         const { maxHp } = this._getDerivedStats();
         this.hp = Math.min(maxHp, this.hp + healAmount);
         this.activePortal = null;
+        this.floorRoute = null;
+        this.worldInteraction = null;
+        this.returnsCacheOpened = false;
 
         this._emitPlayerStatsUpdated();
         this._emitStateChanged();
@@ -640,6 +685,17 @@ export class RunState {
 
       this.bus.on(EVENTS.MANUAL_SPIN_REQUESTED, () => {
         this.spinManualSlot();
+      }),
+
+      this.bus.on(EVENTS.FLOOR_ROUTE_OFFERED, (payload) => {
+        if (payload && this.phase !== 'combat') return;
+        this.floorRoute = payload ? cloneValue(payload) : null;
+        this._emitStateChanged();
+      }),
+
+      this.bus.on(EVENTS.WORLD_INTERACTION_CHANGED, (payload) => {
+        this.worldInteraction = payload ? cloneValue(payload) : null;
+        this._emitStateChanged();
       }),
 
       this.bus.on(EVENTS.PLAYER_DAMAGED, (payload) => {
@@ -657,12 +713,20 @@ export class RunState {
         }
 
         if (this.hp <= 0) {
+          this.fatalDamageSource = payload?.sourceLabel || ENEMIES[payload?.sourceId]?.name ||
+            MINI_BOSSES[payload?.sourceId]?.name || null;
           this.phase = 'gameover';
           this.pausedFromPhase = null;
           this.draft = null;
           this.pendingDrafts = [];
           this.activeBoss = null;
           this.activePortal = null;
+          this.floorRoute = null;
+          this.worldInteraction = null;
+          if (this.workOrder?.status === 'active') {
+            this.workOrder.status = 'failed';
+            this._recordWorkOrderResult('left_behind');
+          }
           const reward = this._bankRunRewards();
           this.bus.emit(EVENTS.RUN_ENDED, { outcome: 'gameover', reward });
         }
@@ -738,6 +802,10 @@ export class RunState {
         timestamp: Date.now(),
         outcome,
         starterWeaponId: this.lastStarterWeaponId,
+        runSeed: this.runSeed,
+        fatalDamageSource: this.fatalDamageSource,
+        starterSidegrade: this.starterSidegrade,
+        modifiers: [...this.runModifiers],
         timeSec: Number(this.combatTimeElapsed.toFixed(1)),
         loopCount: this.timeLoopCount + 1,
         kills: this.kills,
@@ -816,6 +884,7 @@ export class RunState {
         this._enqueueOrOpenDraft({
           source: 'level_up',
           title: getDefaultDraftTitle('level_up', this.level),
+          starterPath: this.level === 2,
         })
       ) {
         opened = true;
@@ -829,14 +898,14 @@ export class RunState {
    * Opens a draft immediately when in combat, or appends it to pendingDrafts while already drafting.
    * @returns {boolean} True if opened immediately.
    */
-  _enqueueOrOpenDraft({ source, title }) {
-    const resolvedTitle = title || getDefaultDraftTitle(source, this.level);
+  _enqueueOrOpenDraft({ source, title, starterPath = source === 'checkout_reward' }) {
+    const offer = { source, title: title || getDefaultDraftTitle(source, this.level), starterPath };
     if (this.phase === 'combat') {
-      this.openDraft({ source, title: resolvedTitle });
+      this.openDraft(offer);
       return true;
     }
     if (this.phase === 'draft') {
-      this.pendingDrafts.push({ source, title: resolvedTitle });
+      this.pendingDrafts.push(offer);
     }
     return false;
   }
@@ -874,6 +943,18 @@ export class RunState {
     this.currentLayoutMeta = null;
     this.timeLoopCount = 0;
     this.maxEerieLevel = 0;
+    this.runSeed = null;
+    this.runModifiers = [];
+    this.starterSidegrade = null;
+    this.floorRoute = null;
+    this.worldInteraction = null;
+    this.workOrder = null;
+    this.workOrdersCompleted = 0;
+    this.lastWorkOrder = null;
+    this.fatalDamageSource = null;
+    this.checkoutRewardClaimed = false;
+    this.returnsCacheOpened = false;
+    this._draftRandom = null;
   }
 
   _emitStateChanged() {
@@ -892,7 +973,7 @@ export class RunState {
    * Starts a fresh continuous supermarket run in the opening shopping/blackout intro sequence.
    * @param {string} starterWeaponId
    */
-  startRun(starterWeaponId) {
+  startRun(starterWeaponId, { seed, skipIntro = false, sidegrade, modifiers = [] } = {}) {
     if (!WEAPON_IDS.includes(starterWeaponId) || !WEAPONS[starterWeaponId]) {
       throw new Error(`Invalid starter weapon: ${starterWeaponId}`);
     }
@@ -906,6 +987,10 @@ export class RunState {
     this.lastRunReward = null;
     this.lastRunNewRecords = [];
     this._resetRunStats();
+    this.runSeed = normalizeRunSeed(seed);
+    this.starterSidegrade = Object.hasOwn(STARTER_SIDEGRADES, sidegrade) ? sidegrade : null;
+    this.runModifiers = Array.isArray(modifiers)
+      ? [...new Set(modifiers.filter((id) => Object.hasOwn(SHIFT_MODIFIERS, id)))] : [];
 
     this.phase = 'intro';
     this.floorId = 'main_market';
@@ -913,12 +998,13 @@ export class RunState {
     this.floorName = STORE_FLOORS.main_market.name;
     this.floorsVisited = ['main_market'];
     this.credits = STARTING_CREDITS + perm.startingCreditsBonus;
-    this.hp = PLAYER_BASE_STATS.maxHp + perm.maxHpBonus;
+    this.hp = this._getDerivedStats().maxHp;
     this.weapons = [{ id: starterWeaponId, tier: 1, rarity: 'common' }];
     this.nextMilestoneSec = getNextMilestoneSec(0);
 
     this.bus?.emit(EVENTS.START_NEW_RUN, {
       starterWeaponId,
+      seed: this.runSeed,
       previousSignature,
       previousArchetype,
       playerState: this.getPlayerCombatStats(),
@@ -930,6 +1016,7 @@ export class RunState {
     });
     this._emitStateChanged();
     this._emitUiSfx('confirm');
+    if (skipIntro && this.hasSeenIntro) this.skipIntro();
   }
 
   /**
@@ -939,6 +1026,96 @@ export class RunState {
     if (this.phase !== 'intro') return;
     this.bus?.emit(EVENTS.INTRO_SKIP_REQUESTED);
     this._emitUiSfx('click');
+  }
+
+  chooseFloorRoute(floorId) {
+    if (this.phase !== 'combat' || !this.floorRoute?.choices.some((choice) => choice.floorId === floorId)) {
+      return false;
+    }
+    this.bus?.emit(EVENTS.FLOOR_ROUTE_CHOSEN, { floorId });
+    return true;
+  }
+
+  useWorldInteraction() {
+    if (this.phase !== 'combat' || !this.worldInteraction?.ready) return false;
+    this.bus?.emit(EVENTS.WORLD_INTERACTION_REQUESTED);
+    return true;
+  }
+
+  startWorkOrder() {
+    if (this.phase !== 'combat' || this.workOrder?.status !== 'available') return false;
+    this.workOrder.status = 'active';
+    this._emitStateChanged();
+    return true;
+  }
+
+  advanceWorkOrder(deltaMs, player) {
+    if (this.phase !== 'combat' || this.workOrder?.status !== 'active') return;
+    const previousProgress = this.workOrder.progress;
+    tickWorkOrder(this.workOrder, deltaMs, player);
+    if (this._settleWorkOrder()) return;
+    if (this.workOrder.status === 'failed') {
+      this._recordWorkOrderResult('expired');
+      this.bus?.emit(EVENTS.ALERT_TOAST, {
+        id: 'work_order_failed',
+        title: 'Work order expired',
+        tone: 'warning',
+      });
+      this._emitStateChanged();
+    } else if (this.workOrder.progress !== previousProgress) {
+      this._emitStateChanged();
+    }
+  }
+
+  _settleWorkOrder() {
+    if (this.workOrder?.status !== 'complete') return false;
+    // The record/tick methods only transition active orders. Book the reward
+    // once before any EventBus notification can synchronously invoke a listener.
+    if (this.workOrder.rewardGranted) return false;
+    this.workOrder.rewardGranted = true;
+    this.workOrdersCompleted += 1;
+    this._recordWorkOrderResult('complete');
+    const { rule } = this.workOrder;
+    this.collectChest(rule.reward);
+    this.bus?.emit(EVENTS.ALERT_TOAST, {
+      id: 'work_order_complete',
+      title: `${rule.title} complete`,
+      message: rule.rewardLabel,
+      tone: 'success',
+    });
+    return true;
+  }
+
+  _recordWorkOrderResult(outcome) {
+    const { rule, progress } = this.workOrder;
+    this.lastWorkOrder = { title: rule.title, outcome, progress, target: rule.target, rewardLabel: rule.rewardLabel };
+  }
+
+  claimCheckoutReward() {
+    if (this.checkoutRewardClaimed || this.floorId !== 'main_market' || this.floorNumber !== 1 ||
+        (this.phase !== 'combat' && this.phase !== 'draft')) return false;
+    this.checkoutRewardClaimed = true;
+    const opened = this._enqueueOrOpenDraft({ source: 'checkout_reward' });
+    if (!opened) this._emitStateChanged();
+    return true;
+  }
+
+  openReturnsCache() {
+    const cost = DRAFT_CONFIG.returnsCacheCost;
+    if (this.phase !== 'combat' || this.floorId !== 'checkout_concourse' ||
+        this.returnsCacheOpened || this.credits < cost) return false;
+    this.returnsCacheOpened = true;
+    this.credits -= cost;
+    this.openDraft({ source: 'boss_jackpot', title: 'RETURNS REGISTER JACKPOT' });
+    return true;
+  }
+
+  setAccessibility({ reduceMotion = this.reduceMotion, reduceFlash = this.reduceFlash } = {}) {
+    this.reduceMotion = Boolean(reduceMotion);
+    this.reduceFlash = Boolean(reduceFlash);
+    this._saveMetaProfile();
+    this.bus?.emit(EVENTS.ACCESSIBILITY_CHANGED, { reduceMotion: this.reduceMotion, reduceFlash: this.reduceFlash });
+    this._emitStateChanged();
   }
 
   /**
@@ -1154,9 +1331,20 @@ export class RunState {
    * Generates 3 distinct reel choices tailored to the draft source, always padding
    * with distinct heal options if the player has maxed all weapons and skills.
    */
-  _generateDraftChoices(source, avoidSignature = null) {
+  _generateDraftChoices(source, { avoidSignature = null, starterPath = false } = {}) {
     const targetCount = DRAFT_CONFIG.choicesCount;
     const pools = this._buildCandidatePools();
+    const random = this._draftRandom ??= createRunRandom(this.runSeed, this.floorNumber, 'draft');
+    const recipe = WEAPON_EVOLUTIONS[this.lastStarterWeaponId];
+    const starter = this.weapons.find((weapon) => weapon.id === this.lastStarterWeaponId);
+    let starterChoiceId;
+    if (starterPath && recipe && starter && starter.tier < 3) {
+      if (!(this.buffs[recipe.requiredSkillId] > 0)) {
+        starterChoiceId = `skill_${recipe.requiredSkillId}`;
+      } else {
+        starterChoiceId = starter.tier === 1 ? `tier_${starter.id}` : `evolve_${starter.id}`;
+      }
+    }
 
     const pickOnce = () => {
       const selected = [];
@@ -1170,10 +1358,16 @@ export class RunState {
         return true;
       };
 
-      const evolutions = shuffleCopy(pools.evolutionChoices);
-      const weapons = shuffleCopy(pools.weaponChoices);
-      const powerSkills = shuffleCopy(pools.powerSkillChoices);
-      const otherSkills = shuffleCopy(pools.standardSkillChoices);
+      const evolutions = shuffleCopy(pools.evolutionChoices, random);
+      const weapons = shuffleCopy(pools.weaponChoices, random);
+      const powerSkills = shuffleCopy(pools.powerSkillChoices, random);
+      const otherSkills = shuffleCopy(pools.standardSkillChoices, random);
+      if (starterChoiceId) {
+        addChoice([...evolutions, ...weapons, ...powerSkills, ...otherSkills]
+          .find((choice) => choice.id === starterChoiceId));
+        addChoice(pools.healCandidate || otherSkills.find((choice) => choice.skillId === 'thick_apron'));
+        addChoice(weapons.find((choice) => choice.weaponId !== this.lastStarterWeaponId));
+      }
 
       if (source === 'boss_jackpot') {
         for (const e of evolutions.slice(0, 2)) addChoice(e);
@@ -1190,12 +1384,12 @@ export class RunState {
           ...powerSkills,
           ...otherSkills,
           ...(pools.healCandidate ? [pools.healCandidate] : []),
-        ]);
+        ], random);
         const maxWeaponSlots = allSkills.length >= 1 ? 2 : targetCount;
         const mixed = shuffleCopy([
           ...weapons.slice(0, maxWeaponSlots),
           ...allSkills,
-        ]);
+        ], random);
         for (const item of mixed) addChoice(item);
         for (const e of evolutions) addChoice(e);
         for (const w of weapons) addChoice(w);
@@ -1243,14 +1437,15 @@ export class RunState {
 
   /**
    * Opens a Checkout Roulette draft modal with 3 distinct reel choices and pauses combat.
-   * @param {{ source?: 'level_up' | 'boss_jackpot' | 'manual_spin', title?: string }} [options]
+   * @param {{ source?: 'level_up' | 'boss_jackpot' | 'manual_spin' | 'checkout_reward', title?: string, starterPath?: boolean }} [options]
    */
-  openDraft({ source = 'level_up', title } = {}) {
-    const choices = this._generateDraftChoices(source);
+  openDraft({ source = 'level_up', title, starterPath = source === 'checkout_reward' } = {}) {
+    const choices = this._generateDraftChoices(source, { starterPath });
     this.phase = 'draft';
     this.draft = {
       id: this._nextDraftId,
       source,
+      starterPath,
       title: title || getDefaultDraftTitle(source, this.level),
       rerollCost: DRAFT_CONFIG.rerollCost,
       rerollCount: 0,
@@ -1307,7 +1502,10 @@ export class RunState {
 
     this.credits -= DRAFT_CONFIG.rerollCost;
     this.draft.rerollCount += 1;
-    this.draft.choices = this._generateDraftChoices(this.draft.source, previousSig);
+    this.draft.choices = this._generateDraftChoices(this.draft.source, {
+      avoidSignature: previousSig,
+      starterPath: this.draft.starterPath,
+    });
 
     this.bus?.emit(EVENTS.DRAFT_OPENED, cloneValue(this.draft));
     this._emitStateChanged();
@@ -1485,9 +1683,16 @@ export class RunState {
   /**
    * Immediately restarts a fresh shift using the last selected starter weapon.
    */
-  restartRun() {
+  restartRun({ sameSeed = false } = {}) {
     const weaponId = this.lastStarterWeaponId || 'cart';
-    this.startRun(weaponId);
+    let seed = sameSeed ? this.runSeed : newRunSeed();
+    if (!sameSeed && seed === this.runSeed) seed = (seed + 1) >>> 0 || 1;
+    this.startRun(weaponId, {
+      seed,
+      skipIntro: true,
+      sidegrade: this.starterSidegrade,
+      modifiers: this.runModifiers,
+    });
   }
 
   /**
@@ -1859,7 +2064,12 @@ export class RunState {
    * Computes current adaptive difficulty parameters for the given combat time.
    */
   getDifficultyParams(combatTimeSec = this.combatTimeElapsed) {
-    return getDifficultyParams(combatTimeSec, this.getPowerContext());
+    return getDifficultyParams(this._threatTime(combatTimeSec), this.getPowerContext());
+  }
+
+  _threatTime(combatTimeSec) {
+    return combatTimeSec + (this.runModifiers.includes('graveyard_shift')
+      ? SHIFT_MODIFIERS.graveyard_shift.threatLeadSec : 0);
   }
 
   /**
@@ -1894,6 +2104,16 @@ export class RunState {
       pausedFromPhase: this.pausedFromPhase,
       runNumber: this.runNumber,
       lastStarterWeaponId: this.lastStarterWeaponId,
+      runSeed: this.runSeed,
+      fatalDamageSource: this.fatalDamageSource,
+      runModifiers: [...this.runModifiers],
+      starterSidegrade: this.starterSidegrade,
+      checkoutRewardClaimed: this.checkoutRewardClaimed,
+      floorRoute: this.floorRoute ? cloneValue(this.floorRoute) : null,
+      worldInteraction: this.worldInteraction ? { ...this.worldInteraction } : null,
+      workOrder: getWorkOrderSummary(this.workOrder),
+      workOrdersCompleted: this.workOrdersCompleted,
+      lastWorkOrder: this.lastWorkOrder ? { ...this.lastWorkOrder } : null,
       floorId: this.floorId,
       floorNumber: this.floorNumber,
       floorName: this.floorName,
@@ -1954,6 +2174,8 @@ export class RunState {
       sfxVolume: this.sfxVolume,
       bgmVolume: this.bgmVolume,
       touchControlsMode: this.touchControlsMode,
+      reduceMotion: this.reduceMotion,
+      reduceFlash: this.reduceFlash,
     };
   }
 

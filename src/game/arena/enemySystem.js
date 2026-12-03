@@ -52,16 +52,17 @@ export class EnemySystem {
     const s = this.scene;
     const px = s.player?.x ?? SPAWN_PLAZA_CENTER.x;
     const py = s.player?.y ?? SPAWN_PLAZA_CENTER.y;
+    const random = () => s.runRandom?.('enemies') ?? Math.random();
 
     let baseAngle;
-    if (s.flashlightOn && Math.random() < 0.72) {
+    if (s.flashlightOn && random() < 0.72) {
       const backAngle = s.aimAngle + Math.PI;
-      baseAngle = backAngle + (Math.random() - 0.5) * 2.15;
+      baseAngle = backAngle + (random() - 0.5) * 2.15;
     } else {
-      baseAngle = Math.random() * Math.PI * 2;
+      baseAngle = random() * Math.PI * 2;
     }
 
-    const dist = minDist + Math.random() * (maxDist - minDist);
+    const dist = minDist + random() * (maxDist - minDist);
     const candX = px + Math.cos(baseAngle) * dist;
     const candY = py + Math.sin(baseAngle) * dist;
 
@@ -83,30 +84,46 @@ export class EnemySystem {
     return fallbackDifficultyParams(s.combatTimeElapsed);
   }
 
+  getSpawnWindow() {
+    const t = this.scene.combatTimeElapsed;
+    if (t < 15) return { cap: 3, interval: 4000, batch: 1, lull: false };
+    if (t < 45) return { cap: 5, interval: 2300, batch: 1, lull: (t - 15) % 15 >= 10 };
+    return { cap: 8, interval: 1900, batch: 2, lull: (t - 45) % 18 >= 13 };
+  }
+
   updateSpawning(deltaMs) {
     const s = this.scene;
+    const window = this.getSpawnWindow();
+    if (window.lull || (s.activeBoss?.active && !s.activeBoss.isDead &&
+        s.combatTimeElapsed < s.activeBoss.reinforcementsAfter)) return;
+
     s.spawnTimerMs -= deltaMs;
     if (s.spawnTimerMs > 0) return;
-
     const diff = this.getDifficultyParams();
-    s.spawnTimerMs = diff.spawnIntervalMs;
+    s.spawnTimerMs = Math.max(window.interval, diff.spawnIntervalMs);
 
     const living = this.getLivingEnemies();
-    if (living.length >= diff.maxActive) return;
+    const nearby = living.filter((enemy) => Math.hypot(enemy.x - s.player.x, enemy.y - s.player.y) <= 580);
+    const count = Math.min(window.batch, window.cap - nearby.length, diff.maxActive - living.length);
+    let hasSpecial = nearby.some((enemy) => enemy.enemyType === 'spoiled_soda' || enemy.enemyType === 'spill_spitter');
 
-    const count = Math.min(diff.batchSize, diff.maxActive - living.length);
     for (let i = 0; i < count; i += 1) {
-      const type = this.pickWeightedEnemyType(diff.weights);
-      const def = ENEMIES[type];
-      const sp = this.findFrontierSpawnPoint((def?.radius || 14) + 6, 340, 540);
+      let type = this.pickWeightedEnemyType(diff.weights);
+      const special = type === 'spoiled_soda' || type === 'spill_spitter';
+      if (s.combatTimeElapsed < 15 || (s.combatTimeElapsed < 45 && hasSpecial && special)) type = 'expired_can';
+      const radius = ENEMIES[type]?.radius ?? 14;
+      const sp = this.findFrontierSpawnPoint(radius + 6, 340, 540);
+      if (s.checkoutEncounter.blocksSpawn(sp.x, sp.y, radius)) continue;
       this.spawnEnemy(type, sp.x, sp.y, diff);
+      hasSpecial ||= type === 'spoiled_soda' || type === 'spill_spitter';
     }
   }
 
   pickWeightedEnemyType(weights, combatTimeSec = this.scene.combatTimeElapsed, floorId = this.scene.floorId, eerieLevel = this.scene.eerieLevel) {
+    const random = () => this.scene.runRandom?.('enemies') ?? Math.random();
     // Floor-exclusive creatures emerge after 12s on specialized floors
     if (combatTimeSec >= 12) {
-      const floorRoll = Math.random();
+      const floorRoll = random();
       if (floorId === 'cold_storage' && floorRoll < 0.25) return 'frost_crawler';
       if (floorId === 'stockroom' && floorRoll < 0.24) return 'pallet_hauler';
       if (floorId === 'deli_bakery' && floorRoll < 0.25) return 'grease_fiend';
@@ -130,7 +147,7 @@ export class EnemySystem {
     const totalWeight = entries.reduce((sum, [, w]) => sum + Math.max(0, w), 0);
     if (totalWeight <= 0) return 'expired_can';
 
-    let roll = Math.random() * totalWeight;
+    let roll = random() * totalWeight;
     for (const [type, w] of entries) {
       const safeW = Math.max(0, w);
       if (roll < safeW) return type;
@@ -139,7 +156,7 @@ export class EnemySystem {
     return 'expired_can';
   }
 
-  spawnEnemy(type, x, y, scaleOrDiff = 1.0) {
+  spawnEnemy(type, x, y, scaleOrDiff = 1.0, { staged = false } = {}) {
     const s = this.scene;
     const def = ENEMIES[type];
     if (!def) return null;
@@ -211,15 +228,17 @@ export class EnemySystem {
     sprite.domino = null;
     sprite.hitFlashTimerMs = 0;
 
-    sprite.slideDir = Math.random() < 0.5 ? -1 : 1;
-    sprite.flankSign = Math.random() < 0.5 ? -1 : 1;
+    sprite.slideDir = (s.runRandom?.('enemies') ?? Math.random()) < 0.5 ? -1 : 1;
+    sprite.flankSign = (s.runRandom?.('enemies') ?? Math.random()) < 0.5 ? -1 : 1;
     sprite.stuckCheckMs = 0;
     sprite.lastCheckX = sprite.x;
     sprite.lastCheckY = sprite.y;
 
     sprite.aiState = 'approach';
     sprite.aiTimerMs = 0;
-    sprite.attackCooldownMs = def.fireCooldownMs ? 800 + Math.random() * 900 : 0;
+    sprite.attackCooldownMs = def.fireCooldownMs
+      ? 800 + (s.runRandom?.('attacks') ?? Math.random()) * 900
+      : 0;
     sprite.chargeAngle = 0;
     sprite.foamAccumMs = 0;
     sprite.wobblePhase = Math.random() * Math.PI * 2;
@@ -240,7 +259,7 @@ export class EnemySystem {
         message: 'Bulky frost-trays clog narrow aisles — flank around!',
         tone: 'info',
       });
-    } else if (type === 'weeping_mannequin' && !s.seenMannequinAlert) {
+    } else if (type === 'weeping_mannequin' && !staged && !s.seenMannequinAlert) {
       s.seenMannequinAlert = true;
       s.bus?.emit(EVENTS.ALERT_TOAST, {
         id: 'mannequin_intro',
@@ -308,6 +327,7 @@ export class EnemySystem {
     boss.bossName = def.name;
     boss.tagline = def.tagline;
     boss.attackStyle = def.attackStyle;
+    boss.reinforcementsAfter = s.combatTimeElapsed + 6;
     boss.hp = maxHp;
     boss.maxHp = maxHp;
     boss.baseSpeed = Math.round(
@@ -343,7 +363,7 @@ export class EnemySystem {
     s.bgm.setMode('boss');
 
     s.sfx.playBossAlert();
-    s.cameras?.main?.shake?.(160, 0.005);
+    if (!s.reducedCameraMotion?.matches) s.cameras?.main?.shake?.(160, 0.005);
     s.activeRingCues.push({
       x: boss.x,
       y: boss.y,
@@ -566,7 +586,7 @@ export class EnemySystem {
         this.fireBossNova(boss, def, 'boss_frost_shard', true);
         if (dist <= 165 && s.invulnTimerMs <= 0) {
           s.playerChillMs = 1200;
-          s._applyPlayerDamage(Math.round(def.projectileDamage * (boss.damageScale || 1)));
+          s._applyPlayerDamage(Math.round(def.projectileDamage * (boss.damageScale || 1)), boss.bossId);
         }
         boss.aiState = 'approach';
         boss.attackCooldownMs = def.attackIntervalMs;
@@ -591,6 +611,7 @@ export class EnemySystem {
       proj.setVelocity(Math.cos(angle) * speed, Math.sin(angle) * speed);
       proj.setRotation(angle);
       proj.damage = damage;
+      proj.sourceId = boss.bossId;
       proj.appliesChill = appliesChill;
       proj.ttlMs = 2600;
     }
@@ -624,12 +645,13 @@ export class EnemySystem {
     const s = this.scene;
     if (!s.combatActive || !proj?.active) return;
     const dmg = proj.damage || 14;
+    const sourceId = proj.sourceId;
     if (proj.appliesChill) {
       s.playerChillMs = 1200;
     }
     proj.destroy();
     if (s.invulnTimerMs <= 0) {
-      s._applyPlayerDamage(dmg);
+      s._applyPlayerDamage(dmg, sourceId);
     }
   }
 
@@ -643,7 +665,7 @@ export class EnemySystem {
       boss.setVelocity(0, 0);
       boss.setRotation(0);
       s.sfx.playShelfThud(boss.x, s.player?.x);
-      s.cameras?.main?.shake?.(120, 0.004);
+      if (!s.reducedCameraMotion?.matches) s.cameras?.main?.shake?.(120, 0.004);
       s._spawnSmoke(boss.x, boss.y, 0xd6b384, 4);
       s._spawnSparks(boss.x, boss.y, 0xfacc15, 6);
     }
@@ -653,7 +675,7 @@ export class EnemySystem {
     const s = this.scene;
     if (!s.combatActive || s.invulnTimerMs > 0) return;
     if (!boss?.active || boss.isDead) return;
-    s._applyPlayerDamage(boss.damage);
+    s._applyPlayerDamage(boss.damage, boss.bossId);
   }
 
   onProjectileHitBoss(proj, boss) {
@@ -726,7 +748,7 @@ export class EnemySystem {
       ttlMs: 780,
     });
     s.sfx.playWaveClear();
-    s.cameras?.main?.shake?.(180, 0.0055);
+    if (!s.reducedCameraMotion?.matches) s.cameras?.main?.shake?.(180, 0.0055);
     s.registerCombatKill?.(x, y, true);
     s.pickupSystem?.spawnEnemyDrops?.(x, y, bossId, true);
     s.triggerHitStop?.(38);
@@ -781,7 +803,7 @@ export class EnemySystem {
         ENEMIES[enemy.enemyType]?.chillMs || 900
       );
     }
-    s._applyPlayerDamage(enemy.damage);
+    s._applyPlayerDamage(enemy.damage, enemy.enemyType);
   }
 
   damageEnemy(enemy, amount, { skipHitSfx = false, isCrit = false } = {}) {
@@ -869,7 +891,7 @@ export class EnemySystem {
       if (s.player && s.invulnTimerMs <= 0 && !s.timeAnomalyActive) {
         const dist = Math.hypot(s.player.x - x, s.player.y - y);
         if (dist <= blastR) {
-          s._applyPlayerDamage(Math.round((def.deathBlastDamage || 12) * (damageScale || 1)));
+          s._applyPlayerDamage(Math.round((def.deathBlastDamage || 12) * (damageScale || 1)), enemyType);
         }
       }
     }
@@ -884,8 +906,9 @@ export class EnemySystem {
           : enemyType === 'spoiled_soda'
             ? 0.07
             : 0;
-    if (chestChance > 0 && Math.random() < chestChance && s.supplyChests.length < MAX_ACTIVE_CHESTS) {
-      s._spawnSupplyChest(x, y, Math.random() < 0.25);
+    if (chestChance > 0 && s.supplyChests.length < MAX_ACTIVE_CHESTS &&
+        (s.runRandom?.('loot') ?? Math.random()) < chestChance) {
+      s._spawnSupplyChest(x, y, (s.runRandom?.('loot') ?? Math.random()) < 0.25);
     }
 
     s.bus?.emit(EVENTS.ENEMY_DEFEATED, {
@@ -902,6 +925,11 @@ export class EnemySystem {
     const s = this.scene;
     const living = this.getLivingEnemies();
     if (living.length === 0) return;
+    const stalker = s.checkoutEncounter.stalker;
+    const window = this.getSpawnWindow();
+    let nearbyCount = living.filter((enemy) =>
+      Math.hypot(enemy.x - s.player.x, enemy.y - s.player.y) <= 580).length;
+    const stalkerStunMs = stalker?.blindTimerMs ?? 0;
 
     const px = s.player.x;
     const py = s.player.y;
@@ -909,7 +937,12 @@ export class EnemySystem {
     for (const enemy of living) {
       if (!enemy.active || enemy.isDead) continue;
       if (Math.hypot(enemy.x - px, enemy.y - py) > ENEMY_RECYCLE_DISTANCE_PX) {
+        if (window.lull || nearbyCount >= window.cap ||
+            (s.activeBoss?.active && !s.activeBoss.isDead &&
+             s.combatTimeElapsed < s.activeBoss.reinforcementsAfter)) continue;
         const pt = this.findFrontierSpawnPoint(enemy.radius + 6, 360, 520);
+        if (s.checkoutEncounter.blocksSpawn(pt.x, pt.y, enemy.radius)) continue;
+        nearbyCount += 1;
         enemy.setPosition(pt.x, pt.y);
         enemy.body?.reset?.(pt.x, pt.y);
         enemy.knockbackTimerMs = 0;
@@ -917,6 +950,12 @@ export class EnemySystem {
         if (enemy.enemyType === 'spoiled_soda' || enemy.enemyType === 'spill_spitter') {
           enemy.aiState = 'approach';
           enemy.aiTimerMs = 0;
+          if (enemy.enemyType === 'spoiled_soda') {
+            enemy.setRotation(0);
+            enemy.setScale(enemy.baseScaleX, enemy.baseScaleY);
+            enemy.setAlpha(1);
+            enemy.foamAccumMs = 0;
+          }
         }
         s._resolveShelfOverlaps(enemy, enemy.radius);
       }
@@ -972,6 +1011,10 @@ export class EnemySystem {
     }
 
     for (const enemy of this.getLivingEnemies()) {
+      if (enemy === stalker) {
+        s.checkoutEncounter.updateStalker(Math.max(0, deltaMs - stalkerStunMs), enemy.knockbackTimerMs > 0);
+        continue;
+      }
       if (enemy.knockbackTimerMs > 0) continue;
 
       if (enemy.blindTimerMs > 0) {
@@ -1008,7 +1051,8 @@ export class EnemySystem {
 
   updateWeepingMannequinAI(enemy, deltaMs, px, py) {
     const s = this.scene;
-    const isLit = s.lightingRenderer?.isPointInFlashlight(enemy.x, enemy.y);
+    const isLit = s.lightingRenderer?.isPointInFlashlight(enemy.x, enemy.y) ||
+      s.checkoutEncounter.isCeilingLit(enemy.x, enemy.y);
 
     if (isLit) {
       if (!enemy.isPetrified) {
@@ -1055,12 +1099,13 @@ export class EnemySystem {
       }
 
       const slowMult = enemy.slowTimerMs > 0 ? enemy.slowFactor || 0.62 : 1;
-      const moveSpeed = (enemy.baseSpeed || def.speed) * slowMult;
+      const baseSpeed = enemy.baseSpeed || def.speed;
+      const moveSpeed = baseSpeed * slowMult;
       if (dist < def.preferredMinRange) {
         const ang = Math.atan2(enemy.y - py, enemy.x - px);
         enemy.setVelocity(Math.cos(ang) * moveSpeed * 0.78, Math.sin(ang) * moveSpeed * 0.78);
       } else if (dist > def.preferredMaxRange) {
-        this.steerTowardPlayer(enemy, deltaMs, px, py, moveSpeed, false);
+        this.steerTowardPlayer(enemy, deltaMs, px, py, baseSpeed);
       } else {
         const strafeAng = Math.atan2(py - enemy.y, px - enemy.x) + (enemy.flankSign || 1) * (Math.PI * 0.5);
         enemy.setVelocity(Math.cos(strafeAng) * moveSpeed * 0.7, Math.sin(strafeAng) * moveSpeed * 0.7);
@@ -1098,7 +1143,7 @@ export class EnemySystem {
   fireSpitterGlob(enemy, def) {
     const s = this.scene;
     if (!s.enemyProjectiles) return;
-    const angle = enemy.chargeAngle || Math.atan2((s.player?.y ?? 0) - enemy.y, (s.player?.x ?? 0) - enemy.x);
+    const angle = enemy.chargeAngle;
     const sx = enemy.x + Math.cos(angle) * (enemy.radius + 8);
     const sy = enemy.y + Math.sin(angle) * (enemy.radius + 8);
     const texKey = s.textures?.exists?.('acid_glob') ? 'acid_glob' : 'boss_fizz_orb';
@@ -1147,7 +1192,7 @@ export class EnemySystem {
     this.spawnAcidPuddle(proj.x, proj.y, proj.puddleRadius, proj.puddleDurationMs, proj.puddleDamage);
     proj.destroy();
     if (s.invulnTimerMs <= 0) {
-      s._applyPlayerDamage(dmg);
+      s._applyPlayerDamage(dmg, 'spill_spitter');
     }
   }
 
@@ -1202,7 +1247,7 @@ export class EnemySystem {
       if (s.player && Math.hypot(px - puddle.x, py - puddle.y) <= puddle.radius + 8) {
         s.playerChillMs = Math.max(s.playerChillMs || 0, 260);
         if (shouldTick && s.invulnTimerMs <= 0 && !s.timeAnomalyActive) {
-          s._applyPlayerDamage(puddle.tickDamage);
+          s._applyPlayerDamage(puddle.tickDamage, 'spill_spitter');
         }
       }
 
@@ -1215,7 +1260,7 @@ export class EnemySystem {
   steerTowardPlayer(enemy, deltaMs, px, py, speed, disableFlanking = false) {
     const s = this.scene;
     const slowMult = enemy.slowTimerMs > 0 ? enemy.slowFactor || 0.62 : 1;
-    let effectiveSpeed = speed * slowMult;
+    let effectiveSpeed = speed * slowMult * (s.departmentSystem?.speedMultiplier(enemy, true) ?? 1);
     const dxToPlayer = px - enemy.x;
     const dyToPlayer = py - enemy.y;
     const dist = Math.hypot(dxToPlayer, dyToPlayer) || 1;
@@ -1251,6 +1296,8 @@ export class EnemySystem {
       }
     }
 
+    const lure = s.departmentSystem?.lureTarget(enemy);
+    if (lure) ({ x: targetX, y: targetY } = lure);
     const dx = targetX - enemy.x;
     const dy = targetY - enemy.y;
     const tDist = Math.hypot(dx, dy) || 1;
@@ -1344,7 +1391,8 @@ export class EnemySystem {
 
     if (enemy.aiState === 'charge') {
       enemy.aiTimerMs -= deltaMs;
-      const chargeSpeed = enemy.chargeSpeed || def.chargeSpeed;
+      const chargeSpeed = (enemy.chargeSpeed || def.chargeSpeed) *
+        (s.departmentSystem?.speedMultiplier(enemy, true) ?? 1);
       enemy.setVelocity(
         Math.cos(enemy.chargeAngle) * chargeSpeed,
         Math.sin(enemy.chargeAngle) * chargeSpeed
